@@ -178,6 +178,36 @@ export function accountHoldings(
   return holdings;
 }
 
+/** Exact scaled shares held for a single symbol in an account as of `asOfDate`. */
+export function heldSharesForSymbol(
+  accountId: string,
+  symbol: string,
+  asOfDate = new Date().toISOString().slice(0, 10),
+): bigint {
+  const rows = db
+    .select({
+      date: transactions.date,
+      tradeType: trades.tradeType,
+      symbol: trades.symbol,
+      quantity: trades.quantity,
+      price: trades.price,
+      fee: trades.fee,
+    })
+    .from(trades)
+    .innerJoin(transactions, eq(trades.transactionId, transactions.id))
+    .where(
+      and(
+        eq(transactions.accountId, accountId),
+        eq(trades.symbol, symbol),
+        lte(transactions.date, asOfDate),
+      ),
+    )
+    .orderBy(asc(transactions.date), asc(transactions.createdAt))
+    .all();
+
+  return accumulatePositions(rows).get(symbol)?.shares ?? 0n;
+}
+
 /** Total market value of holdings for one account as of `asOfDate`. */
 export function accountHoldingsValue(
   accountId: string,

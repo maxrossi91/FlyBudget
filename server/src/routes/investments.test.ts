@@ -123,6 +123,21 @@ describe('investment trading and holdings', () => {
     });
     expect(sellRes.status).toBe(201);
 
+    // Selling more shares than held is rejected
+    const oversellRes = await req('POST', '/transactions', {
+      accountId: brokerage.id,
+      date: '2026-01-21',
+      amount: 48_000,
+      trade: {
+        tradeType: 'sell',
+        symbol: 'AAPL',
+        quantity: '3',
+        price: 16_000,
+        fee: 0,
+      },
+    });
+    expect(oversellRes.status).toBe(400);
+
     // Mixed CSV import: 1 Buy VTI + 1 Dividend AAPL
     const importRes = await req('POST', '/transactions/import/confirm', {
       accountId: brokerage.id,

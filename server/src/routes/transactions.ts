@@ -28,8 +28,13 @@ import {
   refreshMainAmounts,
 } from '../services/mainAmountService.js';
 import { isForeign } from '../utils/currencies.js';
-import { isInvestmentType } from '../services/holdingsService.js';
-import { normalizeQuantity, tradeCashValue } from '../utils/decimal.js';
+import { heldSharesForSymbol, isInvestmentType } from '../services/holdingsService.js';
+import {
+  formatQuantityScaled,
+  normalizeQuantity,
+  parseQuantityScaled,
+  tradeCashValue,
+} from '../utils/decimal.js';
 
 export const transactionsRouter = Router();
 
@@ -296,8 +301,17 @@ transactionsRouter.post('/', (req, res) => {
     if (trade.tradeType === 'buy' && finalAmount > 0) {
       return res.status(400).json({ error: 'Buy trades must have a negative or zero cash impact' });
     }
-    if (trade.tradeType === 'sell' && finalAmount < 0) {
-      return res.status(400).json({ error: 'Sell trades must have a positive or zero cash impact' });
+    if (trade.tradeType === 'sell') {
+      const held = heldSharesForSymbol(rest.accountId, trade.symbol, rest.date);
+      const sellQty = parseQuantityScaled(normalizedQty)!;
+      if (sellQty > held) {
+        return res.status(400).json({
+          error: `Cannot sell ${normalizedQty} shares of ${trade.symbol}: only ${formatQuantityScaled(held)} held`,
+        });
+      }
+      if (finalAmount < 0) {
+        return res.status(400).json({ error: 'Sell trades must have a positive or zero cash impact' });
+      }
     }
     const tradeLabel = trade.symbol;
     const { transaction } = db.transaction(() => {

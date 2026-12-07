@@ -126,6 +126,8 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
   const cleanSymbol = symbol.trim().toUpperCase();
   const matchedHolding = holdings.find((h) => h.symbol === cleanSymbol);
   const qtyNum = QTY_RE.test(quantity.trim()) ? Number(quantity.trim()) : 0;
+  const heldNum = matchedHolding ? Number(matchedHolding.shares) : 0;
+  const oversold = tradeType === 'sell' && qtyNum > 0 && qtyNum > heldNum;
   const grossCents = Math.round(qtyNum * price);
   const totalCash = tradeType === 'buy' ? -(grossCents + fee) : grossCents - fee;
 
@@ -133,7 +135,13 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
   const qtyValid = qtyNum > 0;
   const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(date);
   const canSubmit =
-    symbolValid && qtyValid && price >= 0 && amountValid && dateValid && !createTx.isPending;
+    symbolValid &&
+    qtyValid &&
+    !oversold &&
+    price >= 0 &&
+    amountValid &&
+    dateValid &&
+    !createTx.isPending;
 
   async function selectSuggestion(item: TickerSearchResult) {
     setSymbol(item.symbol);
@@ -311,6 +319,11 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
               placeholder="e.g. 10 or 2.5"
               className={inputClass}
             />
+            {oversold && (
+              <p className="mt-1 text-[11px] text-negative">
+                Only {matchedHolding?.shares ?? '0'} shares held
+              </p>
+            )}
           </div>
         </div>
 

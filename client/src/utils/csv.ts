@@ -445,10 +445,112 @@ const COLUMN_HINTS: Record<string, ColumnRole> = {
   'credit/debit': 'direction',
   'soll/haben': 'direction', // German
   's/h': 'direction',
+  // Investment / broker CSV columns
+  action: 'action',
+  activity: 'action',
+  type: 'action',
+  'transaction type': 'action',
+  symbol: 'symbol',
+  ticker: 'symbol',
+  instrument: 'symbol',
+  quantity: 'quantity',
+  shares: 'quantity',
+  qty: 'quantity',
+  units: 'quantity',
+  'no. of shares': 'quantity',
+  price: 'price',
+  'unit price': 'price',
+  'share price': 'price',
+  'price / share': 'price',
+  fee: 'fee',
+  fees: 'fee',
+  commission: 'fee',
 };
 
 export type ColumnRole =
-  'date' | 'payee' | 'amount' | 'inflow' | 'outflow' | 'direction' | 'notes' | 'skip';
+  | 'date'
+  | 'payee'
+  | 'amount'
+  | 'inflow'
+  | 'outflow'
+  | 'direction'
+  | 'notes'
+  | 'action'
+  | 'symbol'
+  | 'quantity'
+  | 'price'
+  | 'fee'
+  | 'skip';
+
+const TRADE_BUY_WORDS = new Set([
+  'buy',
+  'bought',
+  'market buy',
+  'limit buy',
+  'purchase',
+  'reinvest',
+  'dividend reinvestment',
+  'buy to open',
+]);
+const TRADE_SELL_WORDS = new Set([
+  'sell',
+  'sold',
+  'market sell',
+  'limit sell',
+  'sell to close',
+]);
+const CASH_ACTION_WORDS = new Set([
+  'dividend',
+  'div',
+  'qualified dividend',
+  'ordinary dividend',
+  'interest',
+  'int',
+  'deposit',
+  'withdrawal',
+  'transfer',
+  'fee',
+  'tax',
+  'withholding',
+  'cash',
+  'credit',
+  'debit',
+  'distribution',
+]);
+
+export function readTradeAction(raw: string | undefined): 'buy' | 'sell' | 'cash' | null {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (!v) return null;
+  if (TRADE_BUY_WORDS.has(v)) return 'buy';
+  if (TRADE_SELL_WORDS.has(v)) return 'sell';
+  if (CASH_ACTION_WORDS.has(v)) return 'cash';
+  if (v.includes('buy')) return 'buy';
+  if (v.includes('sell')) return 'sell';
+  if (
+    v.includes('dividend') ||
+    v.includes('interest') ||
+    v.includes('deposit') ||
+    v.includes('withdraw') ||
+    v.includes('transfer') ||
+    v.includes('fee') ||
+    v.includes('tax')
+  ) {
+    return 'cash';
+  }
+  return null;
+}
+
+function parseImportQuantity(raw: string | undefined, numberFormat: NumberFormat): string | null {
+  const s = (raw ?? '').trim();
+  if (!s) return null;
+  const normalized =
+    numberFormat === 'comma' ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
+  const m = /^(\d{1,12})(?:\.(\d{1,8}))?$/.exec(normalized);
+  if (!m) return null;
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num <= 0) return null;
+  return m[2] ? `${BigInt(m[1])}.${m[2].replace(/0+$/, '') || '0'}`.replace(/\.0$/, '') : String(BigInt(m[1]));
+}
 
 // What banks write in a direction column, lowercased and without dots
 const MONEY_OUT = new Set(['af', 'debit', 'dbit', 'd', 'dr', 'db', 'soll', 's', 'out']);
@@ -552,7 +654,7 @@ function isRealDate(value: string): boolean {
 /** A file row left out of an import: `row` counts data rows from 1, `value` is the cell text */
 export interface SkippedRow {
   row: number;
-  field: 'date' | 'amount' | 'direction';
+  field: 'date' | 'amount' | 'direction' | 'trade';
   value: string;
 }
 
@@ -582,9 +684,15 @@ export function buildImportRows(
   const outflowIdx = roles.indexOf('outflow');
   const notesIdx = roles.indexOf('notes');
   const directionIdx = roles.indexOf('direction');
+  const actionIdx = roles.indexOf('action');
+  const symbolIdx = roles.indexOf('symbol');
+  const quantityIdx = roles.indexOf('quantity');
+  const priceIdx = roles.indexOf('price');
+  const feeIdx = roles.indexOf('fee');
 
+  const hasTradePricing = quantityIdx !== -1 && priceIdx !== -1;
   if (dateIdx === -1) return 'Date column is required';
-  if (amountIdx === -1 && inflowIdx === -1 && outflowIdx === -1) {
+  if (amountIdx === -1 && inflowIdx === -1 && outflowIdx === -1 && !hasTradePricing) {
     return 'At least one amount column is required';
   }
 
@@ -607,10 +715,14 @@ export function buildImportRows(
       return;
     }
 
-    let amount: number | null;
+    const rawAction = actionIdx !== -1 ? raw[actionIdx]?.trim() : undefined;
+    const rawSymbol = symbolIdx !== -1 ? raw[symbolIdx]?.trim().toUpperCase() : '';
+    const parsedQty = quantityIdx !== -1 ? parseImportQuantity(raw[quantityIdx], numberFormat) : null;
+
+    let amount: number | null = null;
     if (amountIdx !== -1) {
       amount = cellAmount(amountIdx, raw);
-    } else {
+    } else if (inflowIdx !== -1 || outflowIdx !== -1) {
       // Some banks write debits in the outflow column as negative numbers
       const inf = sideAmount(inflowIdx, raw);
       const out = sideAmount(outflowIdx, raw);
@@ -625,6 +737,74 @@ export function buildImportRows(
       }
       amount = direction === 'out' ? -Math.abs(amount) : Math.abs(amount);
     }
+
+    // Determine whether this row is a buy/sell trade or a cash entry (dividend, interest, transfer)
+    let actionKind: 'buy' | 'sell' | 'cash' = 'cash';
+    if (actionIdx !== -1) {
+      const classified = readTradeAction(rawAction);
+      if (classified) {
+        actionKind = classified;
+      } else if (rawSymbol && parsedQty) {
+        actionKind = (amount ?? 0) < 0 ? 'buy' : 'sell';
+      } else {
+        actionKind = 'cash';
+      }
+    } else if (rawSymbol && parsedQty) {
+      actionKind = (amount ?? 0) < 0 ? 'buy' : 'sell';
+    }
+
+    const feeCents = feeIdx !== -1 ? Math.abs(cellAmount(feeIdx, raw) ?? 0) : 0;
+
+    if (actionKind === 'buy' || actionKind === 'sell') {
+      if (!rawSymbol || !/^[A-Z0-9.-]{1,20}$/.test(rawSymbol) || !parsedQty) {
+        skipped.push({
+          row: i + 1,
+          field: 'trade',
+          value: [rawAction, rawSymbol, raw[quantityIdx] ?? ''].filter(Boolean).join(' '),
+        });
+        return;
+      }
+      const qtyNum = Number(parsedQty);
+      let unitPrice = priceIdx !== -1 ? Math.abs(cellAmount(priceIdx, raw) ?? 0) : 0;
+      if (amount === null || amount === 0) {
+        const gross = Math.round(qtyNum * unitPrice);
+        amount = actionKind === 'buy' ? -(gross + feeCents) : gross - feeCents;
+      } else {
+        amount = actionKind === 'buy' ? -Math.abs(amount) : Math.abs(amount);
+        if (unitPrice === 0 && qtyNum > 0) {
+          unitPrice = Math.round(Math.abs(amount) / qtyNum);
+        }
+      }
+      if (!amount) {
+        skipped.push({ row: i + 1, field: 'amount', value: '' });
+        return;
+      }
+      const payeeName =
+        (payeeIdx !== -1 ? raw[payeeIdx]?.slice(0, 500) : '') ||
+        `${actionKind === 'buy' ? 'Buy' : 'Sell'} ${rawSymbol}`;
+      const notes = notesIdx !== -1 ? raw[notesIdx]?.slice(0, 5000) || null : null;
+      const sig = `${payeeName}|${actionKind}|${rawSymbol}|${parsedQty}`;
+      const key = generateImportId(date, amount, sig);
+      const occurrence = (seen.get(key) ?? 0) + 1;
+      seen.set(key, occurrence);
+      const importedId = generateImportId(date, amount, sig, occurrence);
+      rows.push({
+        date,
+        amount,
+        payeeName,
+        notes,
+        importedId,
+        trade: {
+          tradeType: actionKind,
+          symbol: rawSymbol,
+          quantity: parsedQty,
+          price: unitPrice,
+          fee: feeCents,
+        },
+      });
+      return;
+    }
+
     if (!amount) {
       const cells = amountIdx !== -1 ? [amountIdx] : [inflowIdx, outflowIdx];
       const value = cells
@@ -636,7 +816,15 @@ export function buildImportRows(
     }
 
     // Same limits as the server, so one long memo can't fail the whole import
-    const payeeName = payeeIdx !== -1 ? raw[payeeIdx]?.slice(0, 500) || null : null;
+    const fallbackCashPayee = rawAction
+      ? rawSymbol
+        ? `${rawAction} (${rawSymbol})`
+        : rawAction
+      : null;
+    const payeeName =
+      (payeeIdx !== -1 ? raw[payeeIdx]?.slice(0, 500) || null : null) ??
+      fallbackCashPayee?.slice(0, 500) ??
+      null;
     const notes = notesIdx !== -1 ? raw[notesIdx]?.slice(0, 5000) || null : null;
     const key = generateImportId(date, amount, payeeName ?? '');
     const occurrence = (seen.get(key) ?? 0) + 1;

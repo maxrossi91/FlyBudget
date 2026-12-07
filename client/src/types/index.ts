@@ -208,6 +208,46 @@ export interface Transaction {
   mainAmountSource?: MainAmountSource | null;
   createdAt: string;
   children?: Transaction[];
+  trade?: Trade | null;
+}
+
+export interface Trade {
+  id: string;
+  transactionId: string;
+  tradeType: 'buy' | 'sell';
+  symbol: string;
+  quantity: string;
+  price: number;
+  fee: number;
+  createdAt: string;
+}
+
+export interface TradeInput {
+  tradeType: 'buy' | 'sell';
+  symbol: string;
+  quantity: string;
+  price: number;
+  fee?: number;
+}
+
+export interface Holding {
+  symbol: string;
+  shares: string;
+  avgCost: number;
+  totalCost: number;
+  latestPrice: number;
+  priceDate: string;
+  priceSource: 'api' | 'manual' | 'trade';
+  marketValue: number;
+  unrealizedGain: number;
+  unrealizedGainPct: number | null;
+}
+
+export interface InvestmentPriceStatus {
+  enabled: boolean;
+  url: string | null;
+  lastFetchedAt: string | null;
+  lastError: string | null;
 }
 
 export type MainAmountSource = 'rate' | 'manual' | 'transfer' | 'missing';
@@ -237,6 +277,7 @@ export interface ImportPreviewRow {
   notes: string | null;
   importedId: string;
   isDuplicate: boolean;
+  trade?: TradeInput;
 }
 
 export type BudgetType = 'fixed' | 'flexible' | 'non_monthly' | 'savings';
@@ -328,6 +369,10 @@ export interface Account {
   createdAt: string;
   /** In the account's own currency */
   balance: number;
+  /** Cash portion of the balance (for investment accounts; equals balance otherwise) */
+  cashBalance?: number;
+  /** Market value of holdings (for investment accounts; 0 otherwise) */
+  holdingsValue?: number;
   /** ISO 4217: the account's own, or the budget's (null while the budget has none) */
   currency: string | null;
   /** The balance in the budget's currency at the latest rate; null without a rate */

@@ -3,6 +3,7 @@ import type {
   Transaction,
   TransactionQueryParams,
   ImportPreviewRow,
+  TradeInput,
   TransferLinkResult,
   TransferSuggestion,
 } from '../types';
@@ -26,6 +27,7 @@ export interface CreateTransactionData {
   splits?: SplitItem[];
   /** A balance correction (reconciliation, "Update value"): left out of income and spending */
   adjustment?: boolean;
+  trade?: TradeInput;
 }
 
 export interface CreateTransferData {
@@ -49,6 +51,7 @@ export interface ImportRow {
   payeeName?: string | null;
   notes?: string | null;
   importedId: string;
+  trade?: TradeInput;
 }
 
 export function getTransactions(params: TransactionQueryParams = {}) {

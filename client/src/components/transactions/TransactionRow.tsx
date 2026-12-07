@@ -62,8 +62,9 @@ export function TransactionRow({
   const showCategoryIcons = usePreferencesStore((s) => s.showCategoryIcons);
 
   const isTransfer = !!tx.transferTransactionId;
+  const isTrade = !!tx.trade;
   const isSplitParent = tx.isParent === 1 && tx.children && tx.children.length > 0;
-  const canEditCategory = !tx.reconciled && !isTransfer && !isSplitParent;
+  const canEditCategory = !tx.reconciled && !isTransfer && !isSplitParent && !isTrade;
   const canEditPayee = !tx.reconciled && !isTransfer;
 
   const payeeName = tx.payeeName || (isTransfer ? 'Transfer' : '—');
@@ -171,6 +172,21 @@ export function TransactionRow({
             </button>
           ) : isTransfer ? (
             <span className="text-sm text-brand-500">Transfer</span>
+          ) : isTrade && tx.trade ? (
+            <span className="inline-flex items-center gap-1.5 text-xs text-text-secondary truncate">
+              <span
+                className={`px-1.5 py-0.5 rounded font-semibold uppercase tracking-wide text-[10px] ${
+                  tx.trade.tradeType === 'buy'
+                    ? 'bg-brand-50 text-brand-700'
+                    : 'bg-positive-bg text-positive'
+                }`}
+              >
+                {tx.trade.tradeType}
+              </span>
+              <span className="tabular-nums truncate">
+                {tx.trade.quantity} × {formatMoney(tx.trade.price, currency)}
+              </span>
+            </span>
           ) : (
             <>
               <button

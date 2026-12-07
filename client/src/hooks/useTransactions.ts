@@ -25,6 +25,7 @@ export function useCreateTransaction() {
     onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
       useUndoStore.getState().push({
         description: `Create transaction`,
         undo: async () => {
@@ -66,6 +67,7 @@ export function useUpdateTransaction() {
     onSuccess: (_, { id, data }, ctx) => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
       if (!ctx?.old) return;
       const snapshot = ctx.old;
       useUndoStore.getState().push({
@@ -139,6 +141,7 @@ export function useDeleteTransaction() {
     onSuccess: (snapshot) => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
       if (!snapshot) return;
       useUndoStore.getState().push({
         description: `Delete transaction`,
@@ -173,6 +176,7 @@ export function useReconcileAccount() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
     },
   });
 }
@@ -184,6 +188,7 @@ export function useCreateTransfer() {
     onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
       const ids = created.map((t) => t.id);
       useUndoStore.getState().push({
         description: `Create transfer`,
@@ -218,6 +223,7 @@ export function useImportConfirm() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
     },
   });
 }

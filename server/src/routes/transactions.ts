@@ -1,6 +1,6 @@
 import { Router, type Response } from 'express';
 import { db } from '../db/index.js';
-import { transactions, payees, accounts, categories } from '../db/schema.js';
+import { transactions, trades, payees, accounts, categories } from '../db/schema.js';
 import { eq, and, or, like, gte, lte, sql, isNull, isNotNull, inArray } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { z } from 'zod';
@@ -28,6 +28,8 @@ import {
   refreshMainAmounts,
 } from '../services/mainAmountService.js';
 import { isForeign } from '../utils/currencies.js';
+import { isInvestmentType } from '../services/holdingsService.js';
+import { normalizeQuantity, tradeCashValue } from '../utils/decimal.js';
 
 export const transactionsRouter = Router();
 
@@ -40,6 +42,31 @@ const cents = z.number().int().min(-1e13).max(1e13);
 // instead of creating a duplicate.
 const clientId = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
 
+const tradeSchema = z.object({
+  tradeType: z.enum(['buy', 'sell']),
+  symbol: z
+    .string()
+    .trim()
+    .min(1)
+    .max(20)
+    .transform((s) => s.toUpperCase())
+    .refine(
+      (s) => /^[A-Z0-9.-]+$/.test(s),
+      'Symbol may contain letters, numbers, dots, or hyphens',
+    ),
+  quantity: z
+    .string()
+    .trim()
+    .refine((q) => normalizeQuantity(q) !== null, 'Quantity must be a positive number'),
+  price: z.number().int().min(0).max(1e13),
+  fee: z.number().int().min(0).max(1e13).default(0),
+});
+
+function computeTradeAmount(trade: z.infer<typeof tradeSchema>): number {
+  const gross = tradeCashValue(trade.quantity, trade.price) ?? 0;
+  return trade.tradeType === 'buy' ? -(gross + trade.fee) : gross - trade.fee;
+}
+
 const createSchema = z.object({
   id: clientId.optional(),
   accountId: id,
@@ -51,6 +78,7 @@ const createSchema = z.object({
   notes: z.string().max(5_000).nullable().optional(),
   /** A balance correction (reconciliation, "Update value"), left out of income and spending */
   adjustment: z.boolean().optional(),
+  trade: tradeSchema.optional(),
   splits: z
     .array(
       z.object({
@@ -94,6 +122,7 @@ const importRowSchema = z.object({
   payeeName: z.string().max(500).nullable().optional(),
   notes: z.string().max(5_000).nullable().optional(),
   importedId: z.string().max(500),
+  trade: tradeSchema.optional(),
 });
 const importRowsSchema = z.array(importRowSchema).max(100_000);
 
@@ -202,9 +231,21 @@ transactionsRouter.get('/', (req, res) => {
     }
   }
 
+  const txIds = rows.map((r) => r.id);
+  const tradesMap = new Map<string, typeof trades.$inferSelect>();
+  if (txIds.length) {
+    const tradeRows = db
+      .select()
+      .from(trades)
+      .where(inArray(trades.transactionId, txIds))
+      .all();
+    for (const t of tradeRows) tradesMap.set(t.transactionId, t);
+  }
+
   const result = rows.map((r) => ({
     ...r,
     ...(r.isParent === 1 ? { children: childrenMap.get(r.id) ?? [] } : {}),
+    ...(tradesMap.has(r.id) ? { trade: tradesMap.get(r.id)! } : {}),
   }));
 
   res.json(result);
@@ -235,9 +276,60 @@ transactionsRouter.post('/', (req, res) => {
   const parsed = createSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
-  const { id: txId, payeeName, payeeId, splits, adjustment, ...rest } = parsed.data;
+  const { id: txId, payeeName, payeeId, splits, adjustment, trade, ...rest } = parsed.data;
   const existing = txId && alreadyCreated(txId);
   if (existing) return res.status(200).json(existing);
+
+  if (trade) {
+    if (splits?.length || adjustment) {
+      return res.status(400).json({ error: 'Trades cannot be splits or balance adjustments' });
+    }
+    const acct = db.select().from(accounts).where(eq(accounts.id, rest.accountId)).get();
+    if (!acct) return res.status(404).json({ error: 'Account not found' });
+    if (!isInvestmentType(acct.type)) {
+      return res.status(400).json({ error: 'Trades are only allowed on investment accounts' });
+    }
+    const normalizedQty = normalizeQuantity(trade.quantity)!;
+    const expectedAmount = computeTradeAmount(trade);
+    const finalAmount = rest.amount !== 0 ? rest.amount : expectedAmount;
+    if (trade.tradeType === 'buy' && finalAmount > 0) {
+      return res.status(400).json({ error: 'Buy trades must have a negative or zero cash impact' });
+    }
+    if (trade.tradeType === 'sell' && finalAmount < 0) {
+      return res.status(400).json({ error: 'Sell trades must have a positive or zero cash impact' });
+    }
+    const tradeLabel = `${trade.tradeType === 'buy' ? 'Buy' : 'Sell'} ${trade.symbol}`;
+    const { transaction } = db.transaction(() => {
+      const inserted = insertNewTransaction(
+        {
+          accountId: rest.accountId,
+          date: rest.date,
+          amount: finalAmount,
+          payeeId: payeeId ?? null,
+          payeeName: payeeName ?? tradeLabel,
+          importedPayee: null,
+          notes: rest.notes ?? null,
+          categoryId: null,
+          importedId: null,
+          id: txId,
+        },
+        { keepUserCategory: true, keepUserNotes: true },
+      );
+      const tradeRow = {
+        id: nanoid(),
+        transactionId: inserted.transaction.id,
+        tradeType: trade.tradeType,
+        symbol: trade.symbol,
+        quantity: normalizedQty,
+        price: trade.price,
+        fee: trade.fee,
+        createdAt: new Date().toISOString(),
+      };
+      db.insert(trades).values(tradeRow).run();
+      return { transaction: { ...inserted.transaction, trade: tradeRow } };
+    });
+    return res.status(201).json(transaction);
+  }
 
   if (splits && splits.length > 0) {
     const payee = resolvePayee(payeeName, payeeId);
@@ -515,8 +607,12 @@ transactionsRouter.post('/import/confirm', (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
   const { accountId, rows } = parsed.data;
-  if (!db.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, accountId)).get()) {
+  const acct = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+  if (!acct) {
     return res.status(404).json({ error: 'Account not found' });
+  }
+  if (rows.some((r) => r.trade) && !isInvestmentType(acct.type)) {
+    return res.status(400).json({ error: 'Trades can only be imported into investment accounts' });
   }
   let imported = 0;
   const ruleOpts = { rules: loadRules(), ctx: buildRuleContext(), currencies: currencyContext() };
@@ -533,20 +629,37 @@ transactionsRouter.post('/import/confirm', (req, res) => {
         .get();
       if (dup) continue;
 
-      insertNewTransaction(
+      const defaultPayee = row.trade
+        ? `${row.trade.tradeType === 'buy' ? 'Buy' : 'Sell'} ${row.trade.symbol}`
+        : null;
+      const inserted = insertNewTransaction(
         {
           accountId,
           date: row.date,
           amount: row.amount,
           payeeId: null,
-          payeeName: row.payeeName || null,
-          importedPayee: row.payeeName || null,
+          payeeName: row.payeeName || defaultPayee,
+          importedPayee: row.payeeName || defaultPayee,
           notes: row.notes ?? null,
           categoryId: null,
           importedId: row.importedId,
         },
         ruleOpts,
       );
+      if (row.trade) {
+        db.insert(trades)
+          .values({
+            id: nanoid(),
+            transactionId: inserted.transaction.id,
+            tradeType: row.trade.tradeType,
+            symbol: row.trade.symbol,
+            quantity: normalizeQuantity(row.trade.quantity)!,
+            price: row.trade.price,
+            fee: row.trade.fee,
+            createdAt: new Date().toISOString(),
+          })
+          .run();
+      }
       imported++;
     }
   });
@@ -566,7 +679,7 @@ transactionsRouter.put('/:id', (req, res) => {
   if (existing.reconciled === 1)
     return res.status(403).json({ error: 'Cannot modify a reconciled transaction' });
 
-  const data = parsed.data;
+  const { trade: _tradeUpdate, ...data } = parsed.data;
   const changes = (key: keyof typeof data) =>
     data[key] !== undefined && data[key] !== existing[key];
   if (

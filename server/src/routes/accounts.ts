@@ -8,6 +8,11 @@ import { logoSchema } from '../utils/logo.js';
 import { accountTypeSchema, defaultOffBudget } from '../utils/accountTypes.js';
 import { accountTransactionSum, inAccountBalance } from '../services/balances.js';
 import {
+  accountHoldingsValue,
+  allInvestmentHoldingsValues,
+  isInvestmentType,
+} from '../services/holdingsService.js';
+import {
   bookedValue,
   budgetCurrency,
   currencyContext,
@@ -56,10 +61,12 @@ const updateSchema = z.object(fields).partial().extend({
  */
 function shown(
   account: typeof accounts.$inferSelect,
-  balance: number,
+  cashBalance: number,
+  holdingsValue: number,
   hasTransactions: boolean,
   ctx: CurrencyContext,
 ) {
+  const balance = cashBalance + holdingsValue;
   const currency = account.currency ?? ctx.budget;
   const value = valueToday(balance, currency, ctx);
   // In another currency: how much more (or less) it's worth today than it was counted as
@@ -68,7 +75,16 @@ function shown(
     const booked = bookedValue(account, ctx);
     currencyDifference = booked === null ? null : value.mainBalance - booked;
   }
-  return { ...account, currency, balance, hasTransactions, ...value, currencyDifference };
+  return {
+    ...account,
+    currency,
+    cashBalance,
+    holdingsValue,
+    balance,
+    hasTransactions,
+    ...value,
+    currencyDifference,
+  };
 }
 
 function withBalance(account: typeof accounts.$inferSelect) {
@@ -78,7 +94,8 @@ function withBalance(account: typeof accounts.$inferSelect) {
     .from(transactions)
     .where(eq(transactions.accountId, account.id))
     .get();
-  return shown(account, account.startingBalance + sum, any, currencyContext());
+  const holdingsValue = isInvestmentType(account.type) ? accountHoldingsValue(account.id) : 0;
+  return shown(account, account.startingBalance + sum, holdingsValue, any, currencyContext());
 }
 
 const storedCurrency = currencyToStore;
@@ -104,10 +121,17 @@ accountsRouter.get('/', (_req, res) => {
     .all();
 
   const sumMap = new Map(sums.map((s) => [s.accountId, s]));
+  const holdingsMap = allInvestmentHoldingsValues();
   const ctx = currencyContext();
   res.json(
     rows.map((a) => ({
-      ...shown(a, a.startingBalance + (sumMap.get(a.id)?.sum ?? 0), sumMap.has(a.id), ctx),
+      ...shown(
+        a,
+        a.startingBalance + (sumMap.get(a.id)?.sum ?? 0),
+        isInvestmentType(a.type) ? (holdingsMap.get(a.id) ?? 0) : 0,
+        sumMap.has(a.id),
+        ctx,
+      ),
       transactionCount: sumMap.get(a.id)?.count ?? 0,
     })),
   );
@@ -130,9 +154,12 @@ accountsRouter.get('/balances-ago', (_req, res) => {
     .all();
 
   const sumMap = Object.fromEntries(sums.map((s) => [s.accountId, s.sum]));
+  const holdingsAgoMap = allInvestmentHoldingsValues(cutoff);
   const result: Record<string, number> = {};
   for (const a of rows) {
-    result[a.id] = a.startingBalance + (sumMap[a.id] ?? 0);
+    const cash = a.startingBalance + (sumMap[a.id] ?? 0);
+    const holdings = isInvestmentType(a.type) ? (holdingsAgoMap.get(a.id) ?? 0) : 0;
+    result[a.id] = cash + holdings;
   }
   res.json(result);
 });

@@ -38,7 +38,12 @@ import { simplefinRouter } from './routes/simplefin.js';
 import { enableBankingCallback, enableBankingRouter } from './routes/enableBanking.js';
 import { serverRouter } from './routes/server.js';
 import { currencyRouter, setRateDownloader } from './routes/currency.js';
+import { investmentsRouter, registerPriceRefresher } from './routes/investments.js';
 import { DEFAULT_RATES_URL, fetchRates, fetchRatesIfDue } from './services/rateFetchService.js';
+import {
+  ensureFreshTickerPrices,
+  refreshTickerPrices,
+} from './services/tickerPriceFetchService.js';
 import { assertSafeUrl } from './services/safeFetch.js';
 import { fillMissingMainAmounts } from './services/mainAmountService.js';
 import { syncAllItems } from './services/plaidSyncService.js';
@@ -106,6 +111,8 @@ app.use('/api/schedules', schedulesRouter);
 app.use('/api/goals', goalsRouter);
 setRateDownloader({ download: fetchRates, checkUrl: assertSafeUrl, defaultUrl: DEFAULT_RATES_URL });
 app.use('/api/currency', currencyRouter);
+registerPriceRefresher(refreshTickerPrices);
+app.use('/api/investments', investmentsRouter);
 app.use('/api/plaid', bankRateLimit, plaidRouter);
 app.use('/api/simplefin', bankRateLimit, simplefinRouter);
 app.use('/api/enable-banking', bankRateLimit, enableBankingRouter);
@@ -203,6 +210,8 @@ function runStartupTasks() {
   // Opt in (Settings → Currencies): ECB rates, at most every 12 hours
   void fetchRatesIfDue();
   setInterval(() => void fetchRatesIfDue(), 6 * 60 * 60 * 1000).unref();
+  void ensureFreshTickerPrices();
+  setInterval(() => void ensureFreshTickerPrices(), 6 * 60 * 60 * 1000).unref();
 
   runStartupTask('Schedule occurrences', () => {
     const horizon = format(addDays(new Date(), 90), 'yyyy-MM-dd');

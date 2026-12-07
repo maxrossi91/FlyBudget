@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { pricesFromChartResponse } from './tickerPriceFetchService.js';
+import { mapQuoteTypeToAssetType, pricesFromChartResponse } from './tickerPriceFetchService.js';
 
 describe('pricesFromChartResponse', () => {
   it('parses valid Yahoo-style chart JSON into EOD ticker_prices rows', () => {
@@ -44,5 +44,13 @@ describe('pricesFromChartResponse', () => {
     expect(rows[0]).toMatchObject({ symbol: '7203.T', price: 1500, currency: 'JPY' });
 
     expect(() => pricesFromChartResponse('AAPL', { chart: { result: null } })).toThrow();
+  });
+
+  it('maps Yahoo quoteType to Stock / ETF / Mutual Fund / Crypto', () => {
+    expect(mapQuoteTypeToAssetType('EQUITY')).toBe('Stock');
+    expect(mapQuoteTypeToAssetType('ETF')).toBe('ETF');
+    expect(mapQuoteTypeToAssetType('MUTUALFUND')).toBe('Mutual Fund');
+    expect(mapQuoteTypeToAssetType('CRYPTOCURRENCY')).toBe('Crypto');
+    expect(mapQuoteTypeToAssetType('INDEX')).toBeNull();
   });
 });

@@ -67,13 +67,20 @@ describe('investment trading and holdings', () => {
       trade: {
         tradeType: 'buy',
         symbol: 'AAPL',
+        assetType: 'Stock',
         quantity: '2.5',
         price: 15_000,
         fee: 500,
       },
     });
     expect(buyRes.status).toBe(201);
-    expect(buyRes.body.trade).toMatchObject({ symbol: 'AAPL', quantity: '2.5', price: 15_000 });
+    expect(buyRes.body.payeeName).toBe('AAPL');
+    expect(buyRes.body.trade).toMatchObject({
+      symbol: 'AAPL',
+      assetType: 'Stock',
+      quantity: '2.5',
+      price: 15_000,
+    });
 
     // Check account cash + holdings before EOD price update
     let acctRes = await req('GET', '/accounts');
@@ -123,9 +130,15 @@ describe('investment trading and holdings', () => {
         {
           date: '2026-02-01',
           amount: -20_000,
-          payeeName: 'Buy VTI',
           importedId: 'imp-buy-vti-1',
-          trade: { tradeType: 'buy', symbol: 'VTI', quantity: '1', price: 20_000, fee: 0 },
+          trade: {
+            tradeType: 'buy',
+            symbol: 'VTI',
+            assetType: 'ETF',
+            quantity: '1',
+            price: 20_000,
+            fee: 0,
+          },
         },
         {
           date: '2026-02-15',

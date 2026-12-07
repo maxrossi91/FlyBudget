@@ -549,6 +549,8 @@ export const trades = sqliteTable(
     tradeType: text('trade_type').notNull(),
     /** Uppercase ticker symbol (e.g. 'AAPL', 'VTI', 'BTC-USD') */
     symbol: text('symbol').notNull(),
+    /** Security classification: 'Stock' | 'ETF' | 'Mutual Fund' | 'Crypto' | null */
+    assetType: text('asset_type'),
     /** Exact decimal string of shares/units traded (e.g. '10', '2.5', '0.00125') */
     quantity: text('quantity').notNull(),
     /** Price per share/unit in the account's currency minor units */

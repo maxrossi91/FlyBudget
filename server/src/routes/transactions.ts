@@ -54,6 +54,7 @@ const tradeSchema = z.object({
       (s) => /^[A-Z0-9.-]+$/.test(s),
       'Symbol may contain letters, numbers, dots, or hyphens',
     ),
+  assetType: z.enum(['Stock', 'ETF', 'Mutual Fund', 'Crypto']).nullable().optional(),
   quantity: z
     .string()
     .trim()
@@ -298,7 +299,7 @@ transactionsRouter.post('/', (req, res) => {
     if (trade.tradeType === 'sell' && finalAmount < 0) {
       return res.status(400).json({ error: 'Sell trades must have a positive or zero cash impact' });
     }
-    const tradeLabel = `${trade.tradeType === 'buy' ? 'Buy' : 'Sell'} ${trade.symbol}`;
+    const tradeLabel = trade.symbol;
     const { transaction } = db.transaction(() => {
       const inserted = insertNewTransaction(
         {
@@ -320,6 +321,7 @@ transactionsRouter.post('/', (req, res) => {
         transactionId: inserted.transaction.id,
         tradeType: trade.tradeType,
         symbol: trade.symbol,
+        assetType: trade.assetType ?? null,
         quantity: normalizedQty,
         price: trade.price,
         fee: trade.fee,
@@ -629,9 +631,7 @@ transactionsRouter.post('/import/confirm', (req, res) => {
         .get();
       if (dup) continue;
 
-      const defaultPayee = row.trade
-        ? `${row.trade.tradeType === 'buy' ? 'Buy' : 'Sell'} ${row.trade.symbol}`
-        : null;
+      const defaultPayee = row.trade ? row.trade.symbol : null;
       const inserted = insertNewTransaction(
         {
           accountId,
@@ -653,6 +653,7 @@ transactionsRouter.post('/import/confirm', (req, res) => {
             transactionId: inserted.transaction.id,
             tradeType: row.trade.tradeType,
             symbol: row.trade.symbol,
+            assetType: row.trade.assetType ?? null,
             quantity: normalizeQuantity(row.trade.quantity)!,
             price: row.trade.price,
             fee: row.trade.fee,

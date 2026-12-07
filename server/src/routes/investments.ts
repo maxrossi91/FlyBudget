@@ -2,17 +2,31 @@ import { Router } from 'express';
 import { desc, eq } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/index.js';
-import { accounts, tickerPrices } from '../db/schema.js';
+import { accounts, tickerPrices, trades, transactions } from '../db/schema.js';
 import { accountHoldings, isInvestmentType } from '../services/holdingsService.js';
 import { getBudgetSettings, updateBudgetSettings } from '../services/mainAmountService.js';
 import { currencySchema, isoDate } from '../utils/validation.js';
 
 type RefreshHandler = (symbol?: string) => Promise<{ updated: number }>;
+type SearchHandler = (query: string) => Promise<Array<{ symbol: string; name: string; assetType: string }>>;
+type LatestPriceHandler = (
+  symbol: string,
+) => Promise<{ price: number; date: string; currency: string; source: 'api' } | null>;
 let refreshHandler: RefreshHandler | null = null;
+let searchHandler: SearchHandler | null = null;
+let latestPriceHandler: LatestPriceHandler | null = null;
 
 /** Registered by the Node server (`index.ts`) so demo builds don't bundle network/undici code. */
 export function registerPriceRefresher(fn: RefreshHandler) {
   refreshHandler = fn;
+}
+
+export function registerTickerSearcher(fn: SearchHandler) {
+  searchHandler = fn;
+}
+
+export function registerLatestPriceFetcher(fn: LatestPriceHandler) {
+  latestPriceHandler = fn;
 }
 
 export const investmentsRouter = Router();
@@ -119,6 +133,61 @@ investmentsRouter.post('/prices', (req, res) => {
     })
     .run();
   res.status(201).json({ id, symbol, date, price, currency, source: 'manual' });
+});
+
+// GET /api/investments/tickers/search?q=... — fast opt-in ticker lookup (returns [] when disabled/demo)
+investmentsRouter.get('/tickers/search', async (req, res) => {
+  const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+  if (!q || !searchHandler) return res.json([]);
+  const results = await searchHandler(q);
+  res.json(results);
+});
+
+// GET /api/investments/prices/:symbol/latest — most recent price from DB (or API if enabled)
+investmentsRouter.get('/prices/:symbol/latest', async (req, res) => {
+  const symbol = req.params.symbol.trim().toUpperCase();
+  if (!symbol) return res.json(null);
+
+  const dbPrice = db
+    .select()
+    .from(tickerPrices)
+    .where(eq(tickerPrices.symbol, symbol))
+    .orderBy(desc(tickerPrices.date))
+    .limit(1)
+    .get();
+  if (dbPrice) {
+    return res.json({
+      symbol,
+      price: dbPrice.price,
+      date: dbPrice.date,
+      source: dbPrice.source,
+    });
+  }
+
+  const lastTrade = db
+    .select({ price: trades.price, date: transactions.date })
+    .from(trades)
+    .innerJoin(transactions, eq(trades.transactionId, transactions.id))
+    .where(eq(trades.symbol, symbol))
+    .orderBy(desc(transactions.date))
+    .limit(1)
+    .get();
+  if (lastTrade) {
+    return res.json({
+      symbol,
+      price: lastTrade.price,
+      date: lastTrade.date,
+      source: 'trade',
+    });
+  }
+
+  if (latestPriceHandler) {
+    const fetched = await latestPriceHandler(symbol);
+    if (fetched) {
+      return res.json({ symbol, ...fetched });
+    }
+  }
+  res.json(null);
 });
 
 // GET /api/investments/prices/:symbol — price history for a symbol

@@ -38,11 +38,18 @@ import { simplefinRouter } from './routes/simplefin.js';
 import { enableBankingCallback, enableBankingRouter } from './routes/enableBanking.js';
 import { serverRouter } from './routes/server.js';
 import { currencyRouter, setRateDownloader } from './routes/currency.js';
-import { investmentsRouter, registerPriceRefresher } from './routes/investments.js';
+import {
+  investmentsRouter,
+  registerLatestPriceFetcher,
+  registerPriceRefresher,
+  registerTickerSearcher,
+} from './routes/investments.js';
 import { DEFAULT_RATES_URL, fetchRates, fetchRatesIfDue } from './services/rateFetchService.js';
 import {
   ensureFreshTickerPrices,
+  fetchLatestTickerPrice,
   refreshTickerPrices,
+  searchTickers,
 } from './services/tickerPriceFetchService.js';
 import { assertSafeUrl } from './services/safeFetch.js';
 import { fillMissingMainAmounts } from './services/mainAmountService.js';
@@ -112,6 +119,8 @@ app.use('/api/goals', goalsRouter);
 setRateDownloader({ download: fetchRates, checkUrl: assertSafeUrl, defaultUrl: DEFAULT_RATES_URL });
 app.use('/api/currency', currencyRouter);
 registerPriceRefresher(refreshTickerPrices);
+registerTickerSearcher(searchTickers);
+registerLatestPriceFetcher(fetchLatestTickerPrice);
 app.use('/api/investments', investmentsRouter);
 app.use('/api/plaid', bankRateLimit, plaidRouter);
 app.use('/api/simplefin', bankRateLimit, simplefinRouter);

@@ -15,9 +15,46 @@ import { readTextLimited, safeFetch } from './safeFetch.js';
 export const DEFAULT_PRICES_URL = 'https://query1.finance.yahoo.com/v8/finance/chart';
 
 const TIMEOUT_MS = 30_000;
+const SEARCH_TIMEOUT_MS = 3_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 /** Auto-refresh at most once every 12 hours */
 export const PRICES_REFRESH_MS = 12 * 60 * 60 * 1000;
+
+export type TradeAssetType = 'Stock' | 'ETF' | 'Mutual Fund' | 'Crypto';
+
+export interface TickerSearchResult {
+  symbol: string;
+  name: string;
+  assetType: TradeAssetType;
+}
+
+const yahooSearchSchema = z.object({
+  quotes: z
+    .array(
+      z.object({
+        symbol: z.string(),
+        shortname: z.string().optional(),
+        longname: z.string().optional(),
+        quoteType: z.string().optional(),
+      }),
+    )
+    .optional(),
+});
+
+export function mapQuoteTypeToAssetType(quoteType?: string): TradeAssetType | null {
+  switch ((quoteType ?? '').toUpperCase()) {
+    case 'EQUITY':
+      return 'Stock';
+    case 'ETF':
+      return 'ETF';
+    case 'MUTUALFUND':
+      return 'Mutual Fund';
+    case 'CRYPTOCURRENCY':
+      return 'Crypto';
+    default:
+      return null;
+  }
+}
 
 export class PriceFetchError extends Error {
   override name = 'PriceFetchError';
@@ -186,6 +223,62 @@ export async function refreshTickerPrices(onlySymbol?: string): Promise<{ update
 }
 
 let inFlight: Promise<unknown> | null = null;
+
+/** Fast, opt-in ticker search (only runs when pricesEnabled is on; times out after 3s). */
+export async function searchTickers(query: string): Promise<TickerSearchResult[]> {
+  const q = query.trim();
+  if (!q || !getBudgetSettings().pricesEnabled) return [];
+  const searchUrl = `https://query1.finance.yahoo.com/v1/finance/search?q=${encodeURIComponent(q)}&quotesCount=8&newsCount=0`;
+  try {
+    const response = await safeFetch(searchUrl, {}, { timeoutMs: SEARCH_TIMEOUT_MS });
+    if (!response.ok) return [];
+    const json = JSON.parse(await readTextLimited(response, 512 * 1024));
+    const parsed = yahooSearchSchema.safeParse(json);
+    if (!parsed.success || !parsed.data.quotes) return [];
+    const results: TickerSearchResult[] = [];
+    for (const item of parsed.data.quotes) {
+      const assetType = mapQuoteTypeToAssetType(item.quoteType);
+      if (!assetType) continue;
+      results.push({
+        symbol: item.symbol.toUpperCase(),
+        name: item.shortname ?? item.longname ?? item.symbol,
+        assetType,
+      });
+    }
+    return results;
+  } catch {
+    return [];
+  }
+}
+
+/** Fetch the most recent EOD/quote price for a single symbol when `pricesEnabled` is on. */
+export async function fetchLatestTickerPrice(
+  symbol: string,
+): Promise<{ price: number; date: string; currency: string; source: 'api' } | null> {
+  if (!getBudgetSettings().pricesEnabled) return null;
+  const { url, trusted } = source();
+  const base = url.replace(/\/+$/, '');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const period1 = nowSec - 7 * 86400;
+  try {
+    const body = await getJson(
+      `${base}/${encodeURIComponent(symbol)}?interval=1d&period1=${period1}&period2=${nowSec}`,
+      trusted,
+    );
+    const rows = pricesFromChartResponse(symbol, body);
+    if (!rows.length) return null;
+    upsertPrices(rows);
+    const latest = rows[rows.length - 1];
+    return {
+      price: latest.price,
+      date: latest.date,
+      currency: latest.currency,
+      source: 'api',
+    };
+  } catch {
+    return null;
+  }
+}
 
 /** Refresh prices in the background if enabled and stale. */
 export async function ensureFreshTickerPrices(): Promise<void> {

@@ -211,11 +211,20 @@ export interface Transaction {
   trade?: Trade | null;
 }
 
+export type TradeAssetType = 'Stock' | 'ETF' | 'Mutual Fund' | 'Crypto';
+
+export interface TickerSearchResult {
+  symbol: string;
+  name: string;
+  assetType: TradeAssetType;
+}
+
 export interface Trade {
   id: string;
   transactionId: string;
   tradeType: 'buy' | 'sell';
   symbol: string;
+  assetType?: TradeAssetType | null;
   quantity: string;
   price: number;
   fee: number;
@@ -225,6 +234,7 @@ export interface Trade {
 export interface TradeInput {
   tradeType: 'buy' | 'sell';
   symbol: string;
+  assetType?: TradeAssetType | null;
   quantity: string;
   price: number;
   fee?: number;

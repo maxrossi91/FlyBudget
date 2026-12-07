@@ -780,8 +780,7 @@ export function buildImportRows(
         return;
       }
       const payeeName =
-        (payeeIdx !== -1 ? raw[payeeIdx]?.slice(0, 500) : '') ||
-        `${actionKind === 'buy' ? 'Buy' : 'Sell'} ${rawSymbol}`;
+        (payeeIdx !== -1 ? raw[payeeIdx]?.slice(0, 500) : '') || rawSymbol;
       const notes = notesIdx !== -1 ? raw[notesIdx]?.slice(0, 5000) || null : null;
       const sig = `${payeeName}|${actionKind}|${rawSymbol}|${parsedQty}`;
       const key = generateImportId(date, amount, sig);

@@ -1,5 +1,5 @@
 import { apiFetch } from './client';
-import type { Holding, InvestmentPriceStatus } from '../types';
+import type { Holding, InvestmentPriceStatus, TickerSearchResult } from '../types';
 
 export const getAccountHoldings = (accountId: string) =>
   apiFetch<Holding[]>(`/investments/accounts/${accountId}/holdings`);
@@ -18,6 +18,16 @@ export const refreshInvestmentPrices = (symbol?: string) =>
     method: 'POST',
     body: JSON.stringify(symbol ? { symbol } : {}),
   });
+
+export const searchTickers = (query: string) =>
+  apiFetch<TickerSearchResult[]>(
+    `/investments/tickers/search?q=${encodeURIComponent(query)}`,
+  );
+
+export const getLatestTickerPrice = (symbol: string) =>
+  apiFetch<{ symbol: string; price: number; date: string; source: string } | null>(
+    `/investments/prices/${encodeURIComponent(symbol)}/latest`,
+  );
 
 export const setManualTickerPrice = (data: {
   symbol: string;

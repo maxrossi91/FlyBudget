@@ -9,6 +9,7 @@ import { isMonth, isRealDate } from '../utils/validation.js';
 import { inAccountBalance, isIncomeOrSpending, mainAmount } from '../services/balances.js';
 import { currencyContext, todayIso, valueToday } from '../services/mainAmountService.js';
 import { isForeign } from '../utils/currencies.js';
+import { accountHoldingsValue, isInvestmentType } from '../services/holdingsService.js';
 
 export const reportsRouter = Router();
 
@@ -162,9 +163,13 @@ reportsRouter.get('/net-worth', (req, res) => {
         c.balance += c.entries[c.next++].total;
       }
       let balance = c.balance;
+      const effectiveAsOf = asOf < today ? asOf : today;
+      if (isInvestmentType(c.acct.type)) {
+        balance += accountHoldingsValue(c.acct.id, effectiveAsOf);
+      }
       const currency = c.acct.currency ?? ctx.budget;
       if (isForeign(currency, ctx.budget)) {
-        const value = valueToday(balance, currency, ctx, asOf < today ? asOf : today);
+        const value = valueToday(balance, currency, ctx, effectiveAsOf);
         if (value.mainBalance === null) {
           if (balance !== 0) unconverted.add(currency!);
           continue;

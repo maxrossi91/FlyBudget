@@ -21,6 +21,7 @@ import { dashboardsRouter } from '../routes/dashboards.js';
 import { schedulesRouter } from '../routes/schedules.js';
 import { goalsRouter } from '../routes/goals.js';
 import { currencyRouter } from '../routes/currency.js';
+import { investmentsRouter } from '../routes/investments.js';
 
 /** Answer for anything that needs a real server: bank connections, sign-in. */
 const NOT_IN_DEMO = "This isn't available in the demo. Download FlyBudget to use it.";
@@ -69,6 +70,13 @@ app.put('/currency/download', (req, res, next) => {
   next();
 });
 app.use('/currency', currencyRouter as unknown as ShimRouter);
+app.put('/investments/prices/settings', (req, res, next) => {
+  const body = req.body as { enabled?: unknown; url?: unknown } | undefined;
+  if (body?.enabled === true || body?.url) return res.status(403).json({ error: NOT_IN_DEMO });
+  next();
+});
+app.post('/investments/prices/refresh', (_req, res) => res.status(403).json({ error: NOT_IN_DEMO }));
+app.use('/investments', investmentsRouter as unknown as ShimRouter);
 
 app.use('/plaid', (_req, res) => res.status(403).json({ error: NOT_IN_DEMO }));
 app.use('/simplefin', (_req, res) => res.status(403).json({ error: NOT_IN_DEMO }));

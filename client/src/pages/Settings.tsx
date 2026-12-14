@@ -7,6 +7,7 @@ import {
   SlidersHorizontal,
   Link2,
   Server,
+  TrendingUp,
 } from 'lucide-react';
 import { ServerSettings } from '../components/settings/ServerSettings';
 import { CategoryManager } from '../components/settings/CategoryManager';
@@ -14,6 +15,7 @@ import { AccountReorder } from '../components/settings/AccountReorder';
 import { DataExport } from '../components/settings/DataExport';
 import { PreferencesPanel } from '../components/settings/PreferencesPanel';
 import { CurrencySettings } from '../components/settings/CurrencySettings';
+import { InvestmentPriceSettings } from '../components/settings/InvestmentPriceSettings';
 import { ConnectedAccounts } from '../components/settings/ConnectedAccounts';
 import { LICENSE_URL, SOURCE_CODE_URL } from '../utils/project';
 
@@ -23,6 +25,7 @@ const tabs = [
   { id: 'connections', label: 'Connected Banks', icon: Link2 },
   // The budget's currency, exchange rates and how each currency is written
   { id: 'currencies', label: 'Currencies', icon: Coins },
+  { id: 'investments', label: 'Investments', icon: TrendingUp },
   { id: 'data', label: 'Data', icon: Download },
   { id: 'preferences', label: 'Preferences', icon: SlidersHorizontal },
   // Where the data lives; on a self-hosted server also security, devices and password
@@ -73,6 +76,7 @@ export default function SettingsPage() {
           {activeTab === 'accounts' && <AccountReorder />}
           {activeTab === 'connections' && <ConnectedAccounts />}
           {activeTab === 'currencies' && <CurrencySettings />}
+          {activeTab === 'investments' && <InvestmentPriceSettings />}
           {activeTab === 'data' && <DataExport />}
           {activeTab === 'preferences' && <PreferencesPanel />}
           {activeTab === 'server' && <ServerSettings onOpenTab={setActiveTab} />}

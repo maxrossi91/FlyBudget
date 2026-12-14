@@ -635,3 +635,41 @@ describe('generateImportId', () => {
     );
   });
 });
+
+describe('mixed investment CSV import', () => {
+  it('parses mixed Buy, Sell, Dividend, and Interest entries from one CSV', () => {
+    const rawRows = [
+      ['2026-01-10', 'Buy', 'AAPL', '2.5', '150.00', '5.00', '-380.00'],
+      ['2026-01-20', 'Sell', 'AAPL', '0.5', '160.00', '0', '80.00'],
+      ['2026-02-01', 'Dividend', 'AAPL', '', '', '', '12.50'],
+      ['2026-02-15', 'Interest', '', '', '', '', '4.25'],
+    ];
+    const roles: ColumnRole[] = ['date', 'action', 'symbol', 'quantity', 'price', 'fee', 'amount'];
+    const built = buildImportRows(rawRows, roles);
+    expect(typeof built).not.toBe('string');
+    if (typeof built === 'string') return;
+    expect(built.skipped).toHaveLength(0);
+    expect(built.rows).toHaveLength(4);
+    expect(built.rows[0]).toMatchObject({
+      date: '2026-01-10',
+      amount: -38000,
+      trade: { tradeType: 'buy', symbol: 'AAPL', quantity: '2.5', price: 15000, fee: 500 },
+    });
+    expect(built.rows[1]).toMatchObject({
+      date: '2026-01-20',
+      amount: 8000,
+      trade: { tradeType: 'sell', symbol: 'AAPL', quantity: '0.5', price: 16000, fee: 0 },
+    });
+    expect(built.rows[2]).toMatchObject({
+      date: '2026-02-01',
+      amount: 1250,
+      payeeName: 'Dividend (AAPL)',
+    });
+    expect(built.rows[2].trade).toBeUndefined();
+    expect(built.rows[3]).toMatchObject({
+      date: '2026-02-15',
+      amount: 425,
+      payeeName: 'Interest',
+    });
+  });
+});

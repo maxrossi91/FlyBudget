@@ -1,14 +1,17 @@
 import { useState } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { CheckSquare, ChevronRight, Landmark, Pencil, RefreshCw } from 'lucide-react';
+import { CheckSquare, ChevronRight, Landmark, Pencil, RefreshCw, TrendingUp } from 'lucide-react';
 import { useAccounts } from '../hooks/useAccounts';
+import { useAccountHoldings } from '../hooks/useInvestments';
 import { Badge } from '../components/ui/Badge';
 import { Button, ButtonLink } from '../components/ui/Button';
 import { EmptyState } from '../components/ui/EmptyState';
 import { formatCurrency, formatMoney } from '../utils/currency';
 import { TransactionTable } from '../components/transactions/TransactionTable';
+import { TradeModal } from '../components/transactions/TradeModal';
 import { AccountIcon } from '../components/accounts/AccountIcon';
 import { EditAccountModal } from '../components/accounts/EditAccountModal';
+import { HoldingsPanel } from '../components/accounts/HoldingsPanel';
 import { UpdateValueModal } from '../components/accounts/UpdateValueModal';
 import { accountTypeInfo } from '../utils/accountTypes';
 import { CurrencyDifference } from '../components/currency/CurrencyDifference';
@@ -20,6 +23,9 @@ export default function AccountTransactionsPage() {
   const account = accounts.find((a) => a.id === id);
   const [editOpen, setEditOpen] = useState(false);
   const [updateValueOpen, setUpdateValueOpen] = useState(false);
+  const [tradeOpen, setTradeOpen] = useState(false);
+  const isInvestment = account ? accountTypeInfo(account.type).group === 'investments' : false;
+  const { data: holdings = [] } = useAccountHoldings(account?.id ?? '', isInvestment);
 
   if (!account) {
     if (isLoading) return null;
@@ -60,8 +66,19 @@ export default function AccountTransactionsPage() {
               </span>
             )}
             <CurrencyDifference account={account} />
+            {isInvestment && (
+              <span className="text-xs text-text-tertiary tabular-nums">
+                Cash: {formatMoney(account.cashBalance ?? account.balance, account.currency)} ·
+                Holdings: {formatMoney(account.holdingsValue ?? 0, account.currency)}
+              </span>
+            )}
           </div>
           <div className="flex items-center gap-2">
+            {isInvestment && (
+              <Button variant="primary" size="sm" onClick={() => setTradeOpen(true)}>
+                <TrendingUp size={13} /> Trade
+              </Button>
+            )}
             <Button variant="secondary" size="sm" onClick={() => setEditOpen(true)}>
               <Pencil size={13} /> Edit
             </Button>
@@ -83,10 +100,19 @@ export default function AccountTransactionsPage() {
           </div>
         </div>
       </div>
+      {isInvestment && <HoldingsPanel holdings={holdings} currency={account.currency} />}
       <TransactionTable accountId={account.id} />
       <EditAccountModal account={editOpen ? account : null} onClose={() => setEditOpen(false)} />
       {updateValueOpen && (
         <UpdateValueModal account={account} onClose={() => setUpdateValueOpen(false)} />
+      )}
+      {isInvestment && (
+        <TradeModal
+          isOpen={tradeOpen}
+          onClose={() => setTradeOpen(false)}
+          accountId={account.id}
+          holdings={holdings}
+        />
       )}
     </div>
   );

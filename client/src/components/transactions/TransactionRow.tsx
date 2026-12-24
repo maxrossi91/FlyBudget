@@ -174,9 +174,7 @@ export function TransactionRow({
             <span className="text-sm text-brand-500">Transfer</span>
           ) : isTrade && tx.trade ? (
             <span className="inline-flex items-center gap-1.5 text-xs text-text-secondary truncate">
-              <span className="font-medium text-text">
-                {tx.trade.assetType ?? 'Stock'}
-              </span>
+              <span className="font-medium text-text">{tx.trade.assetType ?? 'Stock'}</span>
               <span
                 className={`px-1.5 py-0.5 rounded font-semibold uppercase tracking-wide text-[10px] ${
                   tx.trade.tradeType === 'buy'
@@ -186,6 +184,7 @@ export function TransactionRow({
               >
                 {tx.trade.tradeType}
               </span>
+              <span className="font-semibold text-text shrink-0">{tx.trade.symbol}</span>
               <span className="tabular-nums truncate text-text-tertiary">
                 {tx.trade.quantity} × {formatMoney(tx.trade.price, currency)}
               </span>

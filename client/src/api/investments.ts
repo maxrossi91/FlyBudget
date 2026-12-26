@@ -1,5 +1,11 @@
 import { apiFetch } from './client';
-import type { Holding, InvestmentPriceStatus, TickerSearchResult } from '../types';
+import type {
+  Holding,
+  InvestmentPriceStatus,
+  TickerSearchResult,
+  Trade,
+  TradeInput,
+} from '../types';
 
 export const getAccountHoldings = (accountId: string) =>
   apiFetch<Holding[]>(`/investments/accounts/${accountId}/holdings`);
@@ -20,9 +26,7 @@ export const refreshInvestmentPrices = (symbol?: string) =>
   });
 
 export const searchTickers = (query: string) =>
-  apiFetch<TickerSearchResult[]>(
-    `/investments/tickers/search?q=${encodeURIComponent(query)}`,
-  );
+  apiFetch<TickerSearchResult[]>(`/investments/tickers/search?q=${encodeURIComponent(query)}`);
 
 export const getLatestTickerPrice = (symbol: string) =>
   apiFetch<{ symbol: string; price: number; date: string; source: string } | null>(
@@ -43,4 +47,15 @@ export const setManualTickerPrice = (data: {
       price: data.price,
       ...(data.currency ? { currency: data.currency } : {}),
     }),
+  });
+
+export const linkTransactionTrade = (transactionId: string, trade: TradeInput) =>
+  apiFetch<Trade>(`/investments/transactions/${transactionId}/trade`, {
+    method: 'PUT',
+    body: JSON.stringify(trade),
+  });
+
+export const unlinkTransactionTrade = (transactionId: string) =>
+  apiFetch<{ ok: boolean }>(`/investments/transactions/${transactionId}/trade`, {
+    method: 'DELETE',
   });

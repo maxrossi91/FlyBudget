@@ -2,10 +2,13 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   getAccountHoldings,
   getInvestmentPriceStatus,
+  linkTransactionTrade,
   refreshInvestmentPrices,
   setManualTickerPrice,
+  unlinkTransactionTrade,
   updateInvestmentPriceSettings,
 } from '../api/investments';
+import type { TradeInput } from '../types';
 
 export function useAccountHoldings(accountId: string, enabled = true) {
   return useQuery({
@@ -53,6 +56,35 @@ export function useSetManualTickerPrice() {
       qc.invalidateQueries({ queryKey: ['holdings'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
       qc.invalidateQueries({ queryKey: ['reports'] });
+    },
+  });
+}
+
+export function useLinkTransactionTrade() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: ({ transactionId, trade }: { transactionId: string; trade: TradeInput }) =>
+      linkTransactionTrade(transactionId, trade),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['transactions'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
+      qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['reports'] });
+      qc.invalidateQueries({ queryKey: ['budget'] });
+    },
+  });
+}
+
+export function useUnlinkTransactionTrade() {
+  const qc = useQueryClient();
+  return useMutation({
+    mutationFn: (transactionId: string) => unlinkTransactionTrade(transactionId),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['transactions'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
+      qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['reports'] });
+      qc.invalidateQueries({ queryKey: ['budget'] });
     },
   });
 }

@@ -1,6 +1,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from 'react';
-import { X, Lock, Trash2, Repeat, Unlink, Wand2, Split } from 'lucide-react';
+import { X, Lock, Trash2, Repeat, Unlink, Wand2, Split, TrendingUp, Pencil } from 'lucide-react';
 import { useUpdateTransaction, useDeleteTransaction } from '../../hooks/useTransactions';
+import { useAccountHoldings, useUnlinkTransactionTrade } from '../../hooks/useInvestments';
 import { useTransferToAccount, useUnlinkTransfer } from '../../hooks/useTransfers';
 import { useCanSave } from '../../hooks/useConnection';
 import { useSchedules, useUnmatchByTransaction } from '../../hooks/useSchedules';
@@ -11,10 +12,12 @@ import { ConfirmModal } from '../ui/ConfirmModal';
 import { useModalValue } from '../ui/Modal';
 import { RuleEditorFlow } from '../rules/RuleEditorFlow';
 import { SplitTransactionModal } from './SplitTransactionModal';
+import { TradeModal } from './TradeModal';
 import { PayeeIcon } from '../payees/PayeeIcon';
 import { useUpdatePayee } from '../../hooks/usePayees';
 import { usePreferencesStore } from '../../store/preferencesStore';
 import { AccountIcon } from '../accounts/AccountIcon';
+import { accountTypeInfo } from '../../utils/accountTypes';
 import { formatMoney } from '../../utils/currency';
 import { useAccountCurrency } from '../../hooks/useCurrency';
 import { MainAmountField } from '../currency/MainAmountField';
@@ -71,6 +74,7 @@ export function TransactionDetailPanel({
   const [showCategoryPicker, setShowCategoryPicker] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [showSplit, setShowSplit] = useState(false);
+  const [showTrade, setShowTrade] = useState(false);
   const [ruleDraft, setRuleDraft] = useState<RuleInput | null>(null);
   const ruleModal = useModalValue(ruleDraft);
   const [unsaved, setUnsaved] = useState<Partial<Record<EditedField, boolean>>>({});
@@ -115,18 +119,22 @@ export function TransactionDetailPanel({
         !showCategoryPicker &&
         !showDeleteConfirm &&
         !showSplit &&
+        !showTrade &&
         !ruleDraft
       )
         onClose();
     }
     document.addEventListener('keydown', handleKey);
     return () => document.removeEventListener('keydown', handleKey);
-  }, [onClose, showCategoryPicker, showDeleteConfirm, showSplit, ruleDraft]);
+  }, [onClose, showCategoryPicker, showDeleteConfirm, showSplit, showTrade, ruleDraft]);
 
   const isReconciled = tx.reconciled === 1;
   const isTransfer = !!tx.transferTransactionId;
   const isSplitParent = tx.isParent === 1 && tx.children && tx.children.length > 0;
-  const canEditCategory = !isReconciled && !isTransfer && !isSplitParent;
+  const isInvestment = accountType ? accountTypeInfo(accountType).group === 'investments' : false;
+  const { data: holdings = [] } = useAccountHoldings(tx.accountId, isInvestment);
+  const unlinkTrade = useUnlinkTransactionTrade();
+  const canEditCategory = !isReconciled && !isTransfer && !isSplitParent && !tx.trade;
 
   const payeeName = tx.payeeName || (isTransfer ? 'Transfer' : '—');
   const payee = tx.payeeId ? payees.find((p) => p.id === tx.payeeId) : undefined;
@@ -138,7 +146,14 @@ export function TransactionDetailPanel({
     canSave && !tx.isAdjustment ? accounts.filter((a) => a.id !== tx.accountId && !a.closedAt) : [];
   // Splitting needs the server too; a balance correction isn't spending to divide up
   // The dialog stays mounted when saving pauses, so typed parts survive and it shows the hint
-  const splittable = !isReconciled && !isTransfer && !tx.isAdjustment;
+  const splittable = !isReconciled && !isTransfer && !tx.isAdjustment && !tx.trade;
+  const canLinkTrade =
+    isInvestment &&
+    !isReconciled &&
+    !isTransfer &&
+    !isSplitParent &&
+    !tx.parentTransactionId &&
+    canSave;
   const splitButton = splittable && canSave && (
     <Button
       variant="secondary"
@@ -382,6 +397,39 @@ export function TransactionDetailPanel({
                 </Button>
               )}
             </div>
+          ) : tx.trade ? (
+            <div className="flex items-center gap-2 px-3 py-2.5 bg-surface-alt rounded-lg border border-border-light">
+              <TrendingUp size={14} className="text-brand-600 shrink-0" />
+              <div className="flex-1 min-w-0">
+                <p className="text-sm font-medium text-text truncate">
+                  {tx.trade.tradeType === 'buy' ? 'Buy' : 'Sell'} {tx.trade.symbol}
+                  {tx.trade.assetType ? ` (${tx.trade.assetType})` : ''}
+                </p>
+                <p className="text-xs text-text-tertiary tabular-nums">
+                  {tx.trade.quantity} × {formatMoney(tx.trade.price, currency)}
+                  {tx.trade.fee > 0 ? ` · Fee ${formatMoney(tx.trade.fee, currency)}` : ''}
+                </p>
+              </div>
+              {!isReconciled && canSave && (
+                <>
+                  <button
+                    onClick={() => setShowTrade(true)}
+                    className="p-1 rounded text-text-tertiary hover:text-brand-600 hover:bg-surface transition-colors"
+                    title="Edit trade details"
+                  >
+                    <Pencil size={14} />
+                  </button>
+                  <button
+                    onClick={() => unlinkTrade.mutate(tx.id)}
+                    disabled={unlinkTrade.isPending}
+                    className="p-1 rounded text-text-tertiary hover:text-caution hover:bg-caution-subtle transition-colors"
+                    title="Unlink trade"
+                  >
+                    <Unlink size={14} />
+                  </button>
+                </>
+              )}
+            </div>
           ) : (
             <div className="relative flex items-center gap-2">
               <button
@@ -469,6 +517,12 @@ export function TransactionDetailPanel({
       </div>
 
       <div className="px-5 py-4 border-t border-border space-y-2">
+        {canLinkTrade && !tx.trade && (
+          <Button variant="secondary" onClick={() => setShowTrade(true)} className="w-full">
+            <TrendingUp size={14} />
+            Link to stock trade
+          </Button>
+        )}
         {!isTransfer && (
           <Button variant="secondary" onClick={startRule} className="w-full">
             <Wand2 size={14} />
@@ -498,6 +552,16 @@ export function TransactionDetailPanel({
           onClose={() => setShowSplit(false)}
           transaction={tx}
           currency={currency}
+        />
+      )}
+
+      {canLinkTrade && (
+        <TradeModal
+          isOpen={showTrade}
+          onClose={() => setShowTrade(false)}
+          accountId={tx.accountId}
+          holdings={holdings}
+          transaction={tx}
         />
       )}
 

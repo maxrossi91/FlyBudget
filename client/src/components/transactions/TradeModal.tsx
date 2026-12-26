@@ -8,16 +8,25 @@ import { AmountFields, useAmountValidity } from '../ui/amountValidity';
 import { CategoryPicker } from './CategoryPicker';
 import { selectorInputClass } from './MerchantSelect';
 import { useCreateTransaction } from '../../hooks/useTransactions';
+import { useLinkTransactionTrade } from '../../hooks/useInvestments';
 import { useAccountCurrency } from '../../hooks/useCurrency';
 import { getLatestTickerPrice, searchTickers } from '../../api/investments';
 import { formatMoney } from '../../utils/currency';
-import type { CategoryGroup, Holding, TickerSearchResult, TradeAssetType } from '../../types';
+import type {
+  CategoryGroup,
+  Holding,
+  TickerSearchResult,
+  TradeAssetType,
+  Transaction,
+} from '../../types';
 
 interface Props {
   isOpen: boolean;
   onClose: () => void;
   accountId: string;
   holdings?: Holding[];
+  /** When set, attaches/updates trade metadata on this existing transaction instead of creating a new one. */
+  transaction?: Transaction;
 }
 
 const inputClass =
@@ -44,8 +53,12 @@ const TRADE_CATEGORY_GROUPS: CategoryGroup[] = [
   },
 ];
 
-export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props) {
-  const [tradeType, setTradeType] = useState<'buy' | 'sell'>('buy');
+export function TradeModal({ isOpen, onClose, accountId, holdings = [], transaction }: Props) {
+  const isLinking = !!transaction;
+  const defaultTradeType: 'buy' | 'sell' =
+    transaction?.trade?.tradeType ?? (transaction && transaction.amount > 0 ? 'sell' : 'buy');
+
+  const [tradeType, setTradeType] = useState<'buy' | 'sell'>(defaultTradeType);
   const [symbol, setSymbol] = useState('');
   const [assetType, setAssetType] = useState<TradeAssetType>('Stock');
   const [date, setDate] = useState(format(new Date(), 'yyyy-MM-dd'));
@@ -61,23 +74,25 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
   const symbolBoxRef = useRef<HTMLDivElement>(null);
   const currency = useAccountCurrency()(accountId);
   const createTx = useCreateTransaction();
+  const linkTrade = useLinkTransactionTrade();
   const { allValid: amountValid, report } = useAmountValidity();
 
   useEffect(() => {
     if (!isOpen) return;
-    setTradeType('buy');
-    setSymbol('');
-    setAssetType('Stock');
-    setDate(format(new Date(), 'yyyy-MM-dd'));
-    setQuantity('');
-    setPrice(0);
-    setFee(0);
-    setNotes('');
+    const existing = transaction?.trade;
+    setTradeType(existing?.tradeType ?? (transaction && transaction.amount > 0 ? 'sell' : 'buy'));
+    setSymbol(existing?.symbol ?? '');
+    setAssetType(existing?.assetType ?? 'Stock');
+    setDate(transaction?.date ?? format(new Date(), 'yyyy-MM-dd'));
+    setQuantity(existing?.quantity ?? '');
+    setPrice(existing?.price ?? 0);
+    setFee(existing?.fee ?? 0);
+    setNotes(transaction?.notes ?? '');
     setError(null);
     setSuggestions([]);
     setShowSuggestions(false);
     setShowCategoryPicker(false);
-  }, [isOpen]);
+  }, [isOpen, transaction]);
 
   // Close dropdown on outside click
   useEffect(() => {
@@ -126,22 +141,21 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
   const cleanSymbol = symbol.trim().toUpperCase();
   const matchedHolding = holdings.find((h) => h.symbol === cleanSymbol);
   const qtyNum = QTY_RE.test(quantity.trim()) ? Number(quantity.trim()) : 0;
-  const heldNum = matchedHolding ? Number(matchedHolding.shares) : 0;
+  const existingSoldSameSymbol =
+    transaction?.trade?.tradeType === 'sell' && transaction.trade.symbol === cleanSymbol
+      ? Number(transaction.trade.quantity)
+      : 0;
+  const heldNum = (matchedHolding ? Number(matchedHolding.shares) : 0) + existingSoldSameSymbol;
   const oversold = tradeType === 'sell' && qtyNum > 0 && qtyNum > heldNum;
   const grossCents = Math.round(qtyNum * price);
   const totalCash = tradeType === 'buy' ? -(grossCents + fee) : grossCents - fee;
+  const isPending = createTx.isPending || linkTrade.isPending;
 
   const symbolValid = /^[A-Z0-9.-]{1,20}$/.test(cleanSymbol);
   const qtyValid = qtyNum > 0;
   const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(date);
   const canSubmit =
-    symbolValid &&
-    qtyValid &&
-    !oversold &&
-    price >= 0 &&
-    amountValid &&
-    dateValid &&
-    !createTx.isPending;
+    symbolValid && qtyValid && !oversold && price >= 0 && amountValid && dateValid && !isPending;
 
   async function selectSuggestion(item: TickerSearchResult) {
     setSymbol(item.symbol);
@@ -166,51 +180,71 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
     if (!canSubmit) return;
     setError(null);
     try {
-      await createTx.mutateAsync({
-        accountId,
-        date,
-        amount: totalCash,
-        payeeName: cleanSymbol,
-        notes: notes.trim() || null,
-        trade: {
-          tradeType,
-          symbol: cleanSymbol,
-          assetType,
-          quantity: quantity.trim(),
-          price,
-          fee,
-        },
-      });
+      const tradePayload = {
+        tradeType,
+        symbol: cleanSymbol,
+        assetType,
+        quantity: quantity.trim(),
+        price,
+        fee,
+      };
+      if (transaction) {
+        await linkTrade.mutateAsync({ transactionId: transaction.id, trade: tradePayload });
+      } else {
+        await createTx.mutateAsync({
+          accountId,
+          date,
+          amount: totalCash,
+          payeeName: cleanSymbol,
+          notes: notes.trim() || null,
+          trade: tradePayload,
+        });
+      }
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save trade');
     }
   }
 
+  const buyDisabled = isLinking && transaction.amount > 0;
+  const sellDisabled = isLinking && transaction.amount < 0;
+
   return (
-    <Modal isOpen={isOpen} onClose={onClose} title="Record Trade">
+    <Modal
+      isOpen={isOpen}
+      onClose={onClose}
+      title={
+        transaction
+          ? transaction.trade
+            ? 'Edit Trade Details'
+            : 'Link to Stock Trade'
+          : 'Record Trade'
+      }
+    >
       <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid grid-cols-2 gap-2 p-1 bg-bg-subtle rounded-lg">
           <button
             type="button"
+            disabled={buyDisabled}
             onClick={() => setTradeType('buy')}
             className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-sm font-medium transition-colors ${
               tradeType === 'buy'
                 ? 'bg-surface text-text shadow-sm'
                 : 'text-text-secondary hover:text-text'
-            }`}
+            } ${buyDisabled ? 'opacity-40 cursor-not-allowed' : ''}`}
           >
             <ArrowDownLeft size={15} className="text-brand-600" />
             Buy
           </button>
           <button
             type="button"
+            disabled={sellDisabled}
             onClick={() => setTradeType('sell')}
             className={`flex items-center justify-center gap-1.5 py-2 px-3 rounded-md text-sm font-medium transition-colors ${
               tradeType === 'sell'
                 ? 'bg-surface text-text shadow-sm'
                 : 'text-text-secondary hover:text-text'
-            }`}
+            } ${sellDisabled ? 'opacity-40 cursor-not-allowed' : ''}`}
           >
             <ArrowUpRight size={15} className="text-positive" />
             Sell
@@ -219,7 +253,10 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
 
         <div className="grid grid-cols-2 gap-3">
           <div ref={symbolBoxRef} className="relative">
-            <label htmlFor="trade-symbol" className="block text-xs font-medium text-text-secondary mb-1">
+            <label
+              htmlFor="trade-symbol"
+              className="block text-xs font-medium text-text-secondary mb-1"
+            >
               Ticker symbol
             </label>
             <input
@@ -264,9 +301,7 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
             )}
           </div>
           <div className="relative">
-            <label className="block text-xs font-medium text-text-secondary mb-1">
-              Category
-            </label>
+            <label className="block text-xs font-medium text-text-secondary mb-1">Category</label>
             <button
               type="button"
               onClick={() => setShowCategoryPicker((o) => !o)}
@@ -295,7 +330,10 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
 
         <div className="grid grid-cols-2 gap-3">
           <div>
-            <label htmlFor="trade-date" className="block text-xs font-medium text-text-secondary mb-1">
+            <label
+              htmlFor="trade-date"
+              className="block text-xs font-medium text-text-secondary mb-1"
+            >
               Date
             </label>
             <input
@@ -307,7 +345,10 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
             />
           </div>
           <div>
-            <label htmlFor="trade-qty" className="block text-xs font-medium text-text-secondary mb-1">
+            <label
+              htmlFor="trade-qty"
+              className="block text-xs font-medium text-text-secondary mb-1"
+            >
               Shares / Quantity
             </label>
             <input
@@ -330,7 +371,10 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
         <AmountFields report={report}>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <label htmlFor="trade-price" className="block text-xs font-medium text-text-secondary mb-1">
+              <label
+                htmlFor="trade-price"
+                className="block text-xs font-medium text-text-secondary mb-1"
+              >
                 Price per share
               </label>
               <CurrencyInput
@@ -341,7 +385,10 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
               />
             </div>
             <div>
-              <label htmlFor="trade-fee" className="block text-xs font-medium text-text-secondary mb-1">
+              <label
+                htmlFor="trade-fee"
+                className="block text-xs font-medium text-text-secondary mb-1"
+              >
                 Fee / Commission
               </label>
               <CurrencyInput
@@ -354,30 +401,43 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
           </div>
         </AmountFields>
 
-        <div>
-          <label htmlFor="trade-notes" className="block text-xs font-medium text-text-secondary mb-1">
-            Notes (optional)
-          </label>
-          <input
-            id="trade-notes"
-            type="text"
-            value={notes}
-            onChange={(e) => setNotes(e.target.value)}
-            placeholder="Order reference or memo"
-            className={inputClass}
-          />
-        </div>
+        {!isLinking && (
+          <div>
+            <label
+              htmlFor="trade-notes"
+              className="block text-xs font-medium text-text-secondary mb-1"
+            >
+              Notes (optional)
+            </label>
+            <input
+              id="trade-notes"
+              type="text"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+              placeholder="Order reference or memo"
+              className={inputClass}
+            />
+          </div>
+        )}
 
         <div className="rounded-lg bg-bg-subtle px-3 py-2.5 flex items-center justify-between text-sm">
           <span className="text-text-secondary">
-            {tradeType === 'buy' ? 'Total cash deducted' : 'Net cash proceeds'}
+            {isLinking
+              ? 'Transaction cash impact'
+              : tradeType === 'buy'
+                ? 'Total cash deducted'
+                : 'Net cash proceeds'}
           </span>
           <span
             className={`font-semibold tabular-nums ${
-              totalCash < 0 ? 'text-negative' : totalCash > 0 ? 'text-positive' : 'text-text'
+              (isLinking ? transaction.amount : totalCash) < 0
+                ? 'text-negative'
+                : (isLinking ? transaction.amount : totalCash) > 0
+                  ? 'text-positive'
+                  : 'text-text'
             }`}
           >
-            {formatMoney(totalCash, currency)}
+            {formatMoney(isLinking ? transaction.amount : totalCash, currency)}
           </span>
         </div>
 
@@ -388,11 +448,15 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [] }: Props)
             Cancel
           </Button>
           <Button type="submit" disabled={!canSubmit}>
-            {createTx.isPending
+            {isPending
               ? 'Saving...'
-              : tradeType === 'buy'
-                ? 'Record Buy'
-                : 'Record Sell'}
+              : transaction
+                ? transaction.trade
+                  ? 'Save Trade'
+                  : 'Link Trade'
+                : tradeType === 'buy'
+                  ? 'Record Buy'
+                  : 'Record Sell'}
           </Button>
         </div>
       </form>

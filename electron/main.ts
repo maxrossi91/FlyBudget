@@ -10,7 +10,7 @@ import path from 'path';
 // a window.
 
 const IS_DEV = process.env.ELECTRON_DEV === 'true';
-const PORT = 58342;
+const PORT = app.getName().endsWith('-dev') ? 58343 : 58342;
 
 // Per-launch secret for the embedded API (see server/src/middleware/security.ts).
 // Only this app's window gets it, as an HttpOnly cookie, so other programs or

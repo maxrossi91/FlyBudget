@@ -1,14 +1,22 @@
 import { Router } from 'express';
 import { desc, eq } from 'drizzle-orm';
+import { nanoid } from 'nanoid';
 import { z } from 'zod';
 import { db } from '../db/index.js';
 import { accounts, tickerPrices, trades, transactions } from '../db/schema.js';
-import { accountHoldings, isInvestmentType } from '../services/holdingsService.js';
+import {
+  accountHoldings,
+  heldSharesForSymbol,
+  isInvestmentType,
+} from '../services/holdingsService.js';
 import { getBudgetSettings, updateBudgetSettings } from '../services/mainAmountService.js';
+import { formatQuantityScaled, normalizeQuantity, parseQuantityScaled } from '../utils/decimal.js';
 import { currencySchema, isoDate } from '../utils/validation.js';
 
 type RefreshHandler = (symbol?: string) => Promise<{ updated: number }>;
-type SearchHandler = (query: string) => Promise<Array<{ symbol: string; name: string; assetType: string }>>;
+type SearchHandler = (
+  query: string,
+) => Promise<Array<{ symbol: string; name: string; assetType: string }>>;
 type LatestPriceHandler = (
   symbol: string,
 ) => Promise<{ price: number; date: string; currency: string; source: 'api' } | null>;
@@ -64,9 +72,10 @@ investmentsRouter.get('/accounts/:id/holdings', (req, res) => {
   if (!isInvestmentType(account.type)) {
     return res.status(400).json({ error: 'Not an investment account' });
   }
-  const asOf = typeof req.query.asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.asOf)
-    ? req.query.asOf
-    : undefined;
+  const asOf =
+    typeof req.query.asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.asOf)
+      ? req.query.asOf
+      : undefined;
   res.json(accountHoldings(account.id, asOf));
 });
 
@@ -188,6 +197,117 @@ investmentsRouter.get('/prices/:symbol/latest', async (req, res) => {
     }
   }
   res.json(null);
+});
+
+const linkTradeSchema = z.object({
+  tradeType: z.enum(['buy', 'sell']),
+  symbol: symbolSchema,
+  assetType: z.enum(['Stock', 'ETF', 'Mutual Fund', 'Crypto']).nullable().optional(),
+  quantity: z
+    .string()
+    .trim()
+    .refine((q) => {
+      const scaled = parseQuantityScaled(q);
+      return scaled !== null && scaled > 0n;
+    }, 'Quantity must be a positive decimal with up to 8 decimal places'),
+  price: z.number().int().nonnegative().max(1e13),
+  fee: z.number().int().nonnegative().max(1e13).default(0),
+});
+
+// PUT /api/investments/transactions/:id/trade — attach or update a trade on an existing transaction
+investmentsRouter.put('/transactions/:id/trade', (req, res) => {
+  const parsed = linkTradeSchema.safeParse(req.body);
+  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+
+  const existing = db.select().from(transactions).where(eq(transactions.id, req.params.id)).get();
+  if (!existing) return res.status(404).json({ error: 'Transaction not found' });
+  if (existing.reconciled === 1) {
+    return res.status(403).json({ error: 'Cannot modify a reconciled transaction' });
+  }
+  if (existing.isParent === 1 || existing.parentTransactionId) {
+    return res.status(400).json({ error: 'Split transactions cannot be linked to a trade' });
+  }
+  if (existing.transferTransactionId) {
+    return res.status(400).json({ error: 'Transfers cannot be linked to a trade' });
+  }
+
+  const account = db.select().from(accounts).where(eq(accounts.id, existing.accountId)).get();
+  if (!account || !isInvestmentType(account.type)) {
+    return res.status(400).json({ error: 'Trades are only allowed in investment accounts' });
+  }
+
+  const { tradeType, symbol, assetType, quantity, price, fee } = parsed.data;
+  if (tradeType === 'buy' && existing.amount > 0) {
+    return res.status(400).json({ error: 'Buy trades must have a negative or zero cash impact' });
+  }
+  if (tradeType === 'sell' && existing.amount < 0) {
+    return res.status(400).json({ error: 'Sell trades must have a positive or zero cash impact' });
+  }
+
+  const normalizedQty = normalizeQuantity(quantity)!;
+  const qtyScaled = parseQuantityScaled(normalizedQty)!;
+  const existingTrade = db.select().from(trades).where(eq(trades.transactionId, existing.id)).get();
+
+  if (tradeType === 'sell') {
+    let held = heldSharesForSymbol(existing.accountId, symbol, existing.date);
+    if (existingTrade?.tradeType === 'sell' && existingTrade.symbol === symbol) {
+      held += parseQuantityScaled(existingTrade.quantity) ?? 0n;
+    }
+    if (qtyScaled > held) {
+      return res.status(400).json({
+        error: `Cannot sell ${normalizedQty} shares of ${symbol}: only ${formatQuantityScaled(held)} held`,
+      });
+    }
+  }
+
+  const saved = db.transaction((tx) => {
+    if (existing.categoryId !== null) {
+      tx.update(transactions)
+        .set({ categoryId: null })
+        .where(eq(transactions.id, existing.id))
+        .run();
+    }
+    if (existingTrade) {
+      tx.update(trades)
+        .set({
+          tradeType,
+          symbol,
+          assetType: assetType ?? null,
+          quantity: normalizedQty,
+          price,
+          fee,
+        })
+        .where(eq(trades.id, existingTrade.id))
+        .run();
+      return tx.select().from(trades).where(eq(trades.id, existingTrade.id)).get()!;
+    }
+    const row = {
+      id: nanoid(),
+      transactionId: existing.id,
+      tradeType,
+      symbol,
+      assetType: assetType ?? null,
+      quantity: normalizedQty,
+      price,
+      fee,
+    };
+    tx.insert(trades).values(row).run();
+    return tx.select().from(trades).where(eq(trades.id, row.id)).get()!;
+  });
+
+  res.json(saved);
+});
+
+// DELETE /api/investments/transactions/:id/trade — unlink a trade from an existing transaction
+investmentsRouter.delete('/transactions/:id/trade', (req, res) => {
+  const existing = db.select().from(transactions).where(eq(transactions.id, req.params.id)).get();
+  if (!existing) return res.status(404).json({ error: 'Transaction not found' });
+  if (existing.reconciled === 1) {
+    return res.status(403).json({ error: 'Cannot modify a reconciled transaction' });
+  }
+  const result = db.delete(trades).where(eq(trades.transactionId, existing.id)).run();
+  if (result.changes === 0) return res.status(404).json({ error: 'Trade not found' });
+  res.json({ ok: true });
 });
 
 // GET /api/investments/prices/:symbol — price history for a symbol

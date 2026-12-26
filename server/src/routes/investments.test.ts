@@ -180,7 +180,123 @@ describe('investment trading and holdings', () => {
     expect(parsed.trades.length).toBeGreaterThanOrEqual(3);
     expect(parsed.tickerPrices.length).toBeGreaterThanOrEqual(1);
     restoreBackup(parsed);
-    const { body: afterRestore } = await req('GET', `/investments/accounts/${brokerage.id}/holdings`);
+    const { body: afterRestore } = await req(
+      'GET',
+      `/investments/accounts/${brokerage.id}/holdings`,
+    );
     expect(afterRestore).toHaveLength(2);
+  });
+
+  it('links, updates, and unlinks a trade on an existing transaction (e.g. unrecognised CSV sell)', async () => {
+    const { body: brokerage } = await req('POST', '/accounts', {
+      name: 'CSV Brokerage',
+      type: 'investment',
+      startingBalance: 100_000,
+    });
+    const { body: checking } = await req('POST', '/accounts', {
+      name: 'CSV Checking',
+      type: 'checking',
+      startingBalance: 100_000,
+    });
+
+    // Plain CSV-imported buy and sell without trade metadata
+    const { body: buyTx } = await req('POST', '/transactions', {
+      accountId: brokerage.id,
+      date: '2026-03-01',
+      amount: -30_000,
+      payeeName: 'BOUGHT 2 NVDA',
+    });
+    const { body: sellTx } = await req('POST', '/transactions', {
+      accountId: brokerage.id,
+      date: '2026-03-10',
+      amount: 17_500,
+      payeeName: 'SOLD 1 NVDA',
+    });
+    const { body: checkingTx } = await req('POST', '/transactions', {
+      accountId: checking.id,
+      date: '2026-03-10',
+      amount: 5_000,
+      payeeName: 'Refund',
+    });
+
+    // Rejects linking trade on non-investment account or wrong cash sign
+    expect(
+      (
+        await req('PUT', `/investments/transactions/${checkingTx.id}/trade`, {
+          tradeType: 'sell',
+          symbol: 'NVDA',
+          quantity: '1',
+          price: 5_000,
+        })
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await req('PUT', `/investments/transactions/${sellTx.id}/trade`, {
+          tradeType: 'buy',
+          symbol: 'NVDA',
+          quantity: '1',
+          price: 17_500,
+        })
+      ).status,
+    ).toBe(400);
+
+    // Link buy first, then sell
+    const linkBuy = await req('PUT', `/investments/transactions/${buyTx.id}/trade`, {
+      tradeType: 'buy',
+      symbol: 'NVDA',
+      assetType: 'Stock',
+      quantity: '2',
+      price: 15_000,
+      fee: 0,
+    });
+    expect(linkBuy.status).toBe(200);
+    expect(linkBuy.body).toMatchObject({ symbol: 'NVDA', tradeType: 'buy', quantity: '2' });
+
+    // Oversell rejected
+    expect(
+      (
+        await req('PUT', `/investments/transactions/${sellTx.id}/trade`, {
+          tradeType: 'sell',
+          symbol: 'NVDA',
+          quantity: '3',
+          price: 17_500,
+        })
+      ).status,
+    ).toBe(400);
+
+    // Valid sell link succeeds and updates holdings
+    const linkSell = await req('PUT', `/investments/transactions/${sellTx.id}/trade`, {
+      tradeType: 'sell',
+      symbol: 'NVDA',
+      assetType: 'Stock',
+      quantity: '1',
+      price: 17_500,
+      fee: 0,
+    });
+    expect(linkSell.status).toBe(200);
+
+    let holdingsRes = await req('GET', `/investments/accounts/${brokerage.id}/holdings`);
+    expect(holdingsRes.body).toHaveLength(1);
+    expect(holdingsRes.body[0]).toMatchObject({ symbol: 'NVDA', shares: '1' });
+
+    // Update sell quantity in-place (accounts for existing sell quantity)
+    const updateSell = await req('PUT', `/investments/transactions/${sellTx.id}/trade`, {
+      tradeType: 'sell',
+      symbol: 'NVDA',
+      assetType: 'Stock',
+      quantity: '2',
+      price: 8_750,
+      fee: 0,
+    });
+    expect(updateSell.status).toBe(200);
+    holdingsRes = await req('GET', `/investments/accounts/${brokerage.id}/holdings`);
+    expect(holdingsRes.body).toHaveLength(0);
+
+    // Unlink sell restores 2 shares held
+    const unlinkSell = await req('DELETE', `/investments/transactions/${sellTx.id}/trade`);
+    expect(unlinkSell.status).toBe(200);
+    holdingsRes = await req('GET', `/investments/accounts/${brokerage.id}/holdings`);
+    expect(holdingsRes.body[0]).toMatchObject({ symbol: 'NVDA', shares: '2' });
   });
 });

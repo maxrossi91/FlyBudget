@@ -75,7 +75,9 @@ app.put('/investments/prices/settings', (req, res, next) => {
   if (body?.enabled === true || body?.url) return res.status(403).json({ error: NOT_IN_DEMO });
   next();
 });
-app.post('/investments/prices/refresh', (_req, res) => res.status(403).json({ error: NOT_IN_DEMO }));
+app.post('/investments/prices/refresh', (_req, res) =>
+  res.status(403).json({ error: NOT_IN_DEMO }),
+);
 app.use('/investments', investmentsRouter as unknown as ShimRouter);
 
 app.use('/plaid', (_req, res) => res.status(403).json({ error: NOT_IN_DEMO }));

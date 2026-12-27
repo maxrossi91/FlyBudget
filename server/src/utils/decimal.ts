@@ -31,7 +31,10 @@ export function formatQuantityScaled(scaled: bigint): string {
   const neg = scaled < 0n;
   const abs = neg ? -scaled : scaled;
   const whole = abs / QUANTITY_SCALE;
-  const frac = (abs % QUANTITY_SCALE).toString().padStart(QUANTITY_DECIMALS, '0').replace(/0+$/, '');
+  const frac = (abs % QUANTITY_SCALE)
+    .toString()
+    .padStart(QUANTITY_DECIMALS, '0')
+    .replace(/0+$/, '');
   const text = frac ? `${whole}.${frac}` : `${whole}`;
   return neg ? `-${text}` : text;
 }

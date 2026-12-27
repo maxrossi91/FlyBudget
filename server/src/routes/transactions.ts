@@ -35,6 +35,7 @@ import {
   parseQuantityScaled,
   tradeCashValue,
 } from '../utils/decimal.js';
+import { tradeSchema, type TradeInput } from '../utils/tradeValidation.js';
 
 export const transactionsRouter = Router();
 
@@ -47,28 +48,7 @@ const cents = z.number().int().min(-1e13).max(1e13);
 // instead of creating a duplicate.
 const clientId = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
 
-const tradeSchema = z.object({
-  tradeType: z.enum(['buy', 'sell']),
-  symbol: z
-    .string()
-    .trim()
-    .min(1)
-    .max(20)
-    .transform((s) => s.toUpperCase())
-    .refine(
-      (s) => /^[A-Z0-9.-]+$/.test(s),
-      'Symbol may contain letters, numbers, dots, or hyphens',
-    ),
-  assetType: z.enum(['Stock', 'ETF', 'Mutual Fund', 'Crypto']).nullable().optional(),
-  quantity: z
-    .string()
-    .trim()
-    .refine((q) => normalizeQuantity(q) !== null, 'Quantity must be a positive number'),
-  price: z.number().int().min(0).max(1e13),
-  fee: z.number().int().min(0).max(1e13).default(0),
-});
-
-function computeTradeAmount(trade: z.infer<typeof tradeSchema>): number {
+function computeTradeAmount(trade: TradeInput): number {
   const gross = tradeCashValue(trade.quantity, trade.price) ?? 0;
   return trade.tradeType === 'buy' ? -(gross + trade.fee) : gross - trade.fee;
 }
@@ -241,11 +221,7 @@ transactionsRouter.get('/', (req, res) => {
   const txIds = rows.map((r) => r.id);
   const tradesMap = new Map<string, typeof trades.$inferSelect>();
   if (txIds.length) {
-    const tradeRows = db
-      .select()
-      .from(trades)
-      .where(inArray(trades.transactionId, txIds))
-      .all();
+    const tradeRows = db.select().from(trades).where(inArray(trades.transactionId, txIds)).all();
     for (const t of tradeRows) tradesMap.set(t.transactionId, t);
   }
 
@@ -311,7 +287,9 @@ transactionsRouter.post('/', (req, res) => {
         });
       }
       if (finalAmount < 0) {
-        return res.status(400).json({ error: 'Sell trades must have a positive or zero cash impact' });
+        return res
+          .status(400)
+          .json({ error: 'Sell trades must have a positive or zero cash impact' });
       }
     }
     const tradeLabel = trade.symbol;

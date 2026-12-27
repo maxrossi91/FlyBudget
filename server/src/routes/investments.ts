@@ -11,6 +11,7 @@ import {
 } from '../services/holdingsService.js';
 import { getBudgetSettings, updateBudgetSettings } from '../services/mainAmountService.js';
 import { formatQuantityScaled, normalizeQuantity, parseQuantityScaled } from '../utils/decimal.js';
+import { symbolSchema, tradeSchema } from '../utils/tradeValidation.js';
 import { currencySchema, isoDate } from '../utils/validation.js';
 
 type RefreshHandler = (symbol?: string) => Promise<{ updated: number }>;
@@ -38,14 +39,6 @@ export function registerLatestPriceFetcher(fn: LatestPriceHandler) {
 }
 
 export const investmentsRouter = Router();
-
-const symbolSchema = z
-  .string()
-  .trim()
-  .min(1)
-  .max(20)
-  .transform((s) => s.toUpperCase())
-  .refine((s) => /^[A-Z0-9.-]+$/.test(s), 'Symbol may contain letters, numbers, dots, or hyphens');
 
 const manualPriceSchema = z.object({
   symbol: symbolSchema,
@@ -199,24 +192,9 @@ investmentsRouter.get('/prices/:symbol/latest', async (req, res) => {
   res.json(null);
 });
 
-const linkTradeSchema = z.object({
-  tradeType: z.enum(['buy', 'sell']),
-  symbol: symbolSchema,
-  assetType: z.enum(['Stock', 'ETF', 'Mutual Fund', 'Crypto']).nullable().optional(),
-  quantity: z
-    .string()
-    .trim()
-    .refine((q) => {
-      const scaled = parseQuantityScaled(q);
-      return scaled !== null && scaled > 0n;
-    }, 'Quantity must be a positive decimal with up to 8 decimal places'),
-  price: z.number().int().nonnegative().max(1e13),
-  fee: z.number().int().nonnegative().max(1e13).default(0),
-});
-
 // PUT /api/investments/transactions/:id/trade — attach or update a trade on an existing transaction
 investmentsRouter.put('/transactions/:id/trade', (req, res) => {
-  const parsed = linkTradeSchema.safeParse(req.body);
+  const parsed = tradeSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
   const existing = db.select().from(transactions).where(eq(transactions.id, req.params.id)).get();

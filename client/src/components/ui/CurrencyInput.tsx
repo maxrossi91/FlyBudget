@@ -10,6 +10,7 @@ import {
 import { useReportAmountValidity } from './amountValidity';
 
 interface Props {
+  id?: string;
   value: number;
   onChange: (cents: number) => void;
   placeholder?: string;
@@ -21,6 +22,7 @@ interface Props {
 }
 
 export function CurrencyInput({
+  id,
   value,
   onChange,
   placeholder,
@@ -90,6 +92,7 @@ export function CurrencyInput({
   return (
     <>
       <input
+        id={id}
         ref={inputRef}
         // Text, not number: a number field won't take a decimal comma (12,50)
         type="text"

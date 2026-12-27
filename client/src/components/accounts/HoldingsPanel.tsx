@@ -142,7 +142,10 @@ export function HoldingsPanel({ holdings, currency }: Props) {
       >
         <form onSubmit={saveManualPrice} className="space-y-3">
           <div>
-            <label htmlFor="manual-price-date" className="block text-xs font-medium text-text-secondary mb-1">
+            <label
+              htmlFor="manual-price-date"
+              className="block text-xs font-medium text-text-secondary mb-1"
+            >
               Date
             </label>
             <input
@@ -155,10 +158,14 @@ export function HoldingsPanel({ holdings, currency }: Props) {
           </div>
           <AmountFields report={report}>
             <div>
-              <label htmlFor="manual-price-val" className="block text-xs font-medium text-text-secondary mb-1">
+              <label
+                htmlFor="manual-price-val"
+                className="block text-xs font-medium text-text-secondary mb-1"
+              >
                 Price per share
               </label>
               <CurrencyInput
+                id="manual-price-val"
                 value={manualPrice}
                 onChange={setManualPrice}
                 currency={currency}

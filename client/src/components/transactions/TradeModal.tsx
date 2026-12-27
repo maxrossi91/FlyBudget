@@ -378,6 +378,7 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
                 Price per share
               </label>
               <CurrencyInput
+                id="trade-price"
                 value={price}
                 onChange={setPrice}
                 currency={currency}
@@ -392,6 +393,7 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
                 Fee / Commission
               </label>
               <CurrencyInput
+                id="trade-fee"
                 value={fee}
                 onChange={setFee}
                 currency={currency}

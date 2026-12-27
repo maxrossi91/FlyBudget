@@ -744,6 +744,16 @@ transactionsRouter.put('/:id', (req, res) => {
       .status(400)
       .json({ error: 'Use PUT /api/investments/transactions/:id/trade to update trade details' });
   }
+  if (
+    req.body &&
+    typeof req.body === 'object' &&
+    'trade' in req.body &&
+    req.body.trade !== undefined
+  ) {
+    return res
+      .status(400)
+      .json({ error: 'Use PUT /api/investments/transactions/:id/trade to update trade details' });
+  }
   const parsed = updateSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 

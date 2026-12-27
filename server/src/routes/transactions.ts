@@ -28,7 +28,11 @@ import {
   refreshMainAmounts,
 } from '../services/mainAmountService.js';
 import { isForeign } from '../utils/currencies.js';
-import { heldSharesForSymbol, isInvestmentType } from '../services/holdingsService.js';
+import {
+  heldSharesForSymbol,
+  isInvestmentType,
+  validateAccountSymbolPositions,
+} from '../services/holdingsService.js';
 import {
   formatQuantityScaled,
   normalizeQuantity,
@@ -78,7 +82,7 @@ const createSchema = z.object({
 });
 
 const updateSchema = createSchema
-  .omit({ id: true, splits: true, adjustment: true })
+  .omit({ id: true, splits: true, adjustment: true, trade: true })
   .extend({
     /**
      * What it cost in the budget's currency, typed in (from the card statement), for a
@@ -220,8 +224,9 @@ transactionsRouter.get('/', (req, res) => {
 
   const txIds = rows.map((r) => r.id);
   const tradesMap = new Map<string, typeof trades.$inferSelect>();
-  if (txIds.length) {
-    const tradeRows = db.select().from(trades).where(inArray(trades.transactionId, txIds)).all();
+  for (let i = 0; i < txIds.length; i += 500) {
+    const chunk = txIds.slice(i, i + 500);
+    const tradeRows = db.select().from(trades).where(inArray(trades.transactionId, chunk)).all();
     for (const t of tradeRows) tradesMap.set(t.transactionId, t);
   }
 
@@ -286,6 +291,17 @@ transactionsRouter.post('/', (req, res) => {
           error: `Cannot sell ${normalizedQty} shares of ${trade.symbol}: only ${formatQuantityScaled(held)} held`,
         });
       }
+      const timelineErr = validateAccountSymbolPositions(rest.accountId, trade.symbol, {
+        extraTrades: [
+          {
+            transactionId: '__new__',
+            date: rest.date,
+            tradeType: 'sell',
+            quantity: normalizedQty,
+          },
+        ],
+      });
+      if (timelineErr) return res.status(400).json({ error: timelineErr });
       if (finalAmount < 0) {
         return res
           .status(400)
@@ -624,6 +640,44 @@ transactionsRouter.post('/import/confirm', (req, res) => {
   if (rows.some((r) => r.trade) && !isInvestmentType(acct.type)) {
     return res.status(400).json({ error: 'Trades can only be imported into investment accounts' });
   }
+  // Validate trade rows (cash sign & chronological overselling) before inserting
+  const pendingTradesBySymbol = new Map<
+    string,
+    Array<{ transactionId: string; date: string; tradeType: 'buy' | 'sell'; quantity: string }>
+  >();
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row.trade) continue;
+    if (row.trade.tradeType === 'buy' && row.amount > 0) {
+      return res.status(400).json({ error: 'Buy trades must have a negative or zero cash impact' });
+    }
+    if (row.trade.tradeType === 'sell' && row.amount < 0) {
+      return res
+        .status(400)
+        .json({ error: 'Sell trades must have a positive or zero cash impact' });
+    }
+    const dup = db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(
+        and(eq(transactions.accountId, accountId), eq(transactions.importedId, row.importedId)),
+      )
+      .get();
+    if (dup) continue;
+    const list = pendingTradesBySymbol.get(row.trade.symbol) ?? [];
+    list.push({
+      transactionId: `__import_${i}`,
+      date: row.date,
+      tradeType: row.trade.tradeType,
+      quantity: normalizeQuantity(row.trade.quantity)!,
+    });
+    pendingTradesBySymbol.set(row.trade.symbol, list);
+  }
+  for (const [symbol, extraTrades] of pendingTradesBySymbol) {
+    const err = validateAccountSymbolPositions(accountId, symbol, { extraTrades });
+    if (err) return res.status(400).json({ error: err });
+  }
+
   let imported = 0;
   const ruleOpts = { rules: loadRules(), ctx: buildRuleContext(), currencies: currencyContext() };
 
@@ -652,7 +706,7 @@ transactionsRouter.post('/import/confirm', (req, res) => {
           categoryId: null,
           importedId: row.importedId,
         },
-        ruleOpts,
+        row.trade ? undefined : ruleOpts,
       );
       if (row.trade) {
         db.insert(trades)
@@ -680,6 +734,16 @@ transactionsRouter.post('/import/confirm', (req, res) => {
 // A split's parts and a transfer's other side are separate rows: keep them in step with
 // the row being edited, so budgets and both accounts agree on dates and amounts.
 transactionsRouter.put('/:id', (req, res) => {
+  if (
+    req.body &&
+    typeof req.body === 'object' &&
+    'trade' in req.body &&
+    req.body.trade !== undefined
+  ) {
+    return res
+      .status(400)
+      .json({ error: 'Use PUT /api/investments/transactions/:id/trade to update trade details' });
+  }
   const parsed = updateSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
@@ -724,6 +788,45 @@ transactionsRouter.put('/:id', (req, res) => {
     const targetAcct = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
     if (targetAcct?.closedAt) {
       return res.status(400).json({ error: 'Cannot move transactions to a closed account' });
+    }
+  }
+  const existingTrade = db.select().from(trades).where(eq(trades.transactionId, existing.id)).get();
+  if (existingTrade) {
+    if (changes('accountId')) {
+      const targetAcct = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+      if (!targetAcct || !isInvestmentType(targetAcct.type)) {
+        return res.status(400).json({ error: 'Trades are only allowed in investment accounts' });
+      }
+    }
+    if (data.categoryId !== undefined && data.categoryId !== null) {
+      return res.status(400).json({ error: 'Trade transactions cannot have a category' });
+    }
+    const nextAmount = data.amount ?? existing.amount;
+    if (existingTrade.tradeType === 'buy' && nextAmount > 0) {
+      return res.status(400).json({ error: 'Buy trades must have a negative or zero cash impact' });
+    }
+    if (existingTrade.tradeType === 'sell' && nextAmount < 0) {
+      return res
+        .status(400)
+        .json({ error: 'Sell trades must have a positive or zero cash impact' });
+    }
+    if (changes('date') || changes('accountId')) {
+      if (changes('accountId') && existingTrade.tradeType === 'buy') {
+        const srcErr = validateAccountSymbolPositions(existing.accountId, existingTrade.symbol, {
+          excludeTxId: existing.id,
+        });
+        if (srcErr) return res.status(400).json({ error: srcErr });
+      }
+      const targetErr = validateAccountSymbolPositions(accountId, existingTrade.symbol, {
+        overrideTx: {
+          transactionId: existing.id,
+          date: data.date ?? existing.date,
+          createdAt: existing.createdAt,
+          tradeType: existingTrade.tradeType as 'buy' | 'sell',
+          quantity: existingTrade.quantity,
+        },
+      });
+      if (targetErr) return res.status(400).json({ error: targetErr });
     }
   }
   if (
@@ -788,7 +891,7 @@ transactionsRouter.put('/:id', (req, res) => {
   const moved = changes('amount') || changes('date') || changes('accountId');
   refreshMainAmounts([existing.id], { keepManual: mainAmount !== undefined || !moved });
   const updated = db.select().from(transactions).where(eq(transactions.id, req.params.id)).get();
-  res.json(updated);
+  res.json(updated ? { ...updated, ...(existingTrade ? { trade: existingTrade } : {}) } : updated);
 });
 
 // DELETE /transactions/:id — handles transfer unlinking and split cascade
@@ -797,6 +900,14 @@ transactionsRouter.delete('/:id', (req, res) => {
   if (!existing) return res.status(404).json({ error: 'Not found' });
   if (existing.reconciled === 1)
     return res.status(403).json({ error: 'Cannot modify a reconciled transaction' });
+
+  const existingTrade = db.select().from(trades).where(eq(trades.transactionId, existing.id)).get();
+  if (existingTrade && existingTrade.tradeType === 'buy') {
+    const err = validateAccountSymbolPositions(existing.accountId, existingTrade.symbol, {
+      excludeTxId: existing.id,
+    });
+    if (err) return res.status(400).json({ error: err });
+  }
 
   deleteTransactionRow(existing);
   res.status(204).send();

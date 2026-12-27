@@ -8,6 +8,7 @@ import {
   accountHoldings,
   heldSharesForSymbol,
   isInvestmentType,
+  validateAccountSymbolPositions,
 } from '../services/holdingsService.js';
 import { getBudgetSettings, updateBudgetSettings } from '../services/mainAmountService.js';
 import { formatQuantityScaled, normalizeQuantity, parseQuantityScaled } from '../utils/decimal.js';
@@ -237,6 +238,22 @@ investmentsRouter.put('/transactions/:id/trade', (req, res) => {
       });
     }
   }
+  if (existingTrade && existingTrade.symbol !== symbol && existingTrade.tradeType === 'buy') {
+    const oldSymErr = validateAccountSymbolPositions(existing.accountId, existingTrade.symbol, {
+      excludeTxId: existing.id,
+    });
+    if (oldSymErr) return res.status(400).json({ error: oldSymErr });
+  }
+  const posErr = validateAccountSymbolPositions(existing.accountId, symbol, {
+    overrideTx: {
+      transactionId: existing.id,
+      date: existing.date,
+      createdAt: existing.createdAt,
+      tradeType,
+      quantity: normalizedQty,
+    },
+  });
+  if (posErr) return res.status(400).json({ error: posErr });
 
   const saved = db.transaction((tx) => {
     if (existing.categoryId !== null) {
@@ -283,8 +300,15 @@ investmentsRouter.delete('/transactions/:id/trade', (req, res) => {
   if (existing.reconciled === 1) {
     return res.status(403).json({ error: 'Cannot modify a reconciled transaction' });
   }
-  const result = db.delete(trades).where(eq(trades.transactionId, existing.id)).run();
-  if (result.changes === 0) return res.status(404).json({ error: 'Trade not found' });
+  const existingTrade = db.select().from(trades).where(eq(trades.transactionId, existing.id)).get();
+  if (!existingTrade) return res.status(404).json({ error: 'Trade not found' });
+  if (existingTrade.tradeType === 'buy') {
+    const posErr = validateAccountSymbolPositions(existing.accountId, existingTrade.symbol, {
+      excludeTxId: existing.id,
+    });
+    if (posErr) return res.status(400).json({ error: posErr });
+  }
+  db.delete(trades).where(eq(trades.id, existingTrade.id)).run();
   res.json({ ok: true });
 });
 

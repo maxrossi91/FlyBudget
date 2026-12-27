@@ -9,7 +9,7 @@ import { isMonth, isRealDate } from '../utils/validation.js';
 import { inAccountBalance, isIncomeOrSpending, mainAmount } from '../services/balances.js';
 import { currencyContext, todayIso, valueToday } from '../services/mainAmountService.js';
 import { isForeign } from '../utils/currencies.js';
-import { accountHoldingsValue, isInvestmentType } from '../services/holdingsService.js';
+import { investmentHoldingsTimeline, isInvestmentType } from '../services/holdingsService.js';
 
 export const reportsRouter = Router();
 
@@ -153,19 +153,25 @@ reportsRouter.get('/net-worth', (req, res) => {
   // net worth is what everything is worth then, not what it cost
   const ctx = currencyContext();
   const today = todayIso();
-  const result = periods.map((period) => {
+  const effectiveDates = periods.map((period) => {
+    const asOf = isDaily ? period : monthEnd(period);
+    return asOf < today ? asOf : today;
+  });
+  const holdingsByDate = investmentHoldingsTimeline(effectiveDates, ctx);
+
+  const result = periods.map((period, idx) => {
     let assets = 0,
       liabilities = 0;
     const unconverted = new Set<string>();
-    const asOf = isDaily ? period : monthEnd(period);
+    const effectiveAsOf = effectiveDates[idx];
+    const holdingsForDate = holdingsByDate.get(effectiveAsOf);
     for (const c of cursors) {
       while (c.next < c.entries.length && c.entries[c.next].period <= period) {
         c.balance += c.entries[c.next++].total;
       }
       let balance = c.balance;
-      const effectiveAsOf = asOf < today ? asOf : today;
       if (isInvestmentType(c.acct.type)) {
-        balance += accountHoldingsValue(c.acct.id, effectiveAsOf);
+        balance += holdingsForDate?.get(c.acct.id) ?? 0;
       }
       const currency = c.acct.currency ?? ctx.budget;
       if (isForeign(currency, ctx.budget)) {

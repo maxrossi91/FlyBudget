@@ -1,6 +1,9 @@
 import { and, asc, desc, eq, inArray, lte } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { accounts, tickerPrices, trades, transactions } from '../db/schema.js';
+import { currencyContext, type CurrencyContext } from './mainAmountService.js';
+import { minorUnits } from '../utils/currencies.js';
+import { convertMinor } from '../utils/money.js';
 import {
   divRoundBigInt,
   formatQuantityScaled,
@@ -41,12 +44,36 @@ interface PositionAccumulator {
 
 const SOURCE_PRIORITY: Record<string, number> = { manual: 3, api: 2, trade: 1 };
 
-/** Pick the latest EOD price per symbol on or before `asOfDate`. */
+function convertPriceToCurrency(
+  price: number,
+  priceCurrency: string | null | undefined,
+  targetCurrency: string,
+  date: string,
+  ctx: CurrencyContext,
+): number | null {
+  const from = (priceCurrency || targetCurrency).toUpperCase();
+  const to = targetCurrency.toUpperCase();
+  if (from === to) return price;
+  const found = ctx.rates.find(from, to, date);
+  if (!found) return null;
+  try {
+    return convertMinor(price, minorUnits(from), minorUnits(to), found.rate);
+  } catch {
+    return null;
+  }
+}
+
+/** Pick the latest EOD price per symbol on or before `asOfDate`, converted to `targetCurrency`. */
 function latestPricesMap(
   symbols: string[],
   asOfDate: string,
+  targetCurrency: string,
+  ctx: CurrencyContext,
 ): Map<string, { price: number; date: string; source: 'api' | 'manual' | 'trade' }> {
-  const result = new Map<string, { price: number; date: string; source: 'api' | 'manual' | 'trade' }>();
+  const result = new Map<
+    string,
+    { price: number; date: string; source: 'api' | 'manual' | 'trade' }
+  >();
   if (!symbols.length) return result;
 
   const rows = db
@@ -58,22 +85,27 @@ function latestPricesMap(
 
   for (const row of rows) {
     const existing = result.get(row.symbol);
-    if (!existing) {
-      result.set(row.symbol, {
-        price: row.price,
-        date: row.date,
-        source: row.source as 'api' | 'manual' | 'trade',
-      });
-    } else if (
+    if (existing && row.date < existing.date) continue;
+    if (
+      existing &&
       row.date === existing.date &&
-      (SOURCE_PRIORITY[row.source] ?? 0) > (SOURCE_PRIORITY[existing.source] ?? 0)
+      (SOURCE_PRIORITY[row.source] ?? 0) <= (SOURCE_PRIORITY[existing.source] ?? 0)
     ) {
-      result.set(row.symbol, {
-        price: row.price,
-        date: row.date,
-        source: row.source as 'api' | 'manual' | 'trade',
-      });
+      continue;
     }
+    const converted = convertPriceToCurrency(
+      row.price,
+      row.currency,
+      targetCurrency,
+      row.date,
+      ctx,
+    );
+    if (converted === null) continue;
+    result.set(row.symbol, {
+      price: converted,
+      date: row.date,
+      source: row.source as 'api' | 'manual' | 'trade',
+    });
   }
   return result;
 }
@@ -108,9 +140,7 @@ function accumulatePositions(
     } else if (r.tradeType === 'sell') {
       if (pos.shares > 0n) {
         const sold = qty > pos.shares ? pos.shares : qty;
-        const removedCost = Number(
-          divRoundBigInt(BigInt(pos.costBasis) * sold, pos.shares),
-        );
+        const removedCost = Number(divRoundBigInt(BigInt(pos.costBasis) * sold, pos.shares));
         pos.costBasis = Math.max(0, pos.costBasis - removedCost);
       }
       pos.shares = qty >= pos.shares ? 0n : pos.shares - qty;
@@ -126,6 +156,8 @@ export function accountHoldings(
   accountId: string,
   asOfDate = new Date().toISOString().slice(0, 10),
 ): Holding[] {
+  const ctx = currencyContext();
+  const targetCurrency = ctx.currencies.get(accountId) ?? ctx.budget ?? 'USD';
   const rows = db
     .select({
       date: transactions.date,
@@ -138,7 +170,7 @@ export function accountHoldings(
     .from(trades)
     .innerJoin(transactions, eq(trades.transactionId, transactions.id))
     .where(and(eq(transactions.accountId, accountId), lte(transactions.date, asOfDate)))
-    .orderBy(asc(transactions.date), asc(transactions.createdAt))
+    .orderBy(asc(transactions.date), asc(transactions.createdAt), asc(transactions.id))
     .all();
 
   const positions = accumulatePositions(rows);
@@ -147,7 +179,7 @@ export function accountHoldings(
     .map(([sym]) => sym);
   if (!activeSymbols.length) return [];
 
-  const priceMap = latestPricesMap(activeSymbols, asOfDate);
+  const priceMap = latestPricesMap(activeSymbols, asOfDate, targetCurrency, ctx);
 
   const holdings: Holding[] = [];
   for (const sym of activeSymbols.sort()) {
@@ -202,10 +234,100 @@ export function heldSharesForSymbol(
         lte(transactions.date, asOfDate),
       ),
     )
-    .orderBy(asc(transactions.date), asc(transactions.createdAt))
+    .orderBy(asc(transactions.date), asc(transactions.createdAt), asc(transactions.id))
     .all();
 
   return accumulatePositions(rows).get(symbol)?.shares ?? 0n;
+}
+
+/**
+ * Validate chronologically that `symbol` in `accountId` never goes negative (oversold),
+ * optionally simulating deleting (`excludeTxId`), inserting/updating (`overrideTx`), or appending (`extraTrades`).
+ */
+export function validateAccountSymbolPositions(
+  accountId: string,
+  symbol: string,
+  opts?: {
+    excludeTxId?: string;
+    overrideTx?: {
+      transactionId: string;
+      date: string;
+      createdAt?: string;
+      tradeType: 'buy' | 'sell';
+      quantity: string;
+    };
+    extraTrades?: Array<{
+      transactionId: string;
+      date: string;
+      tradeType: 'buy' | 'sell';
+      quantity: string;
+    }>;
+  },
+): string | null {
+  const dbRows = db
+    .select({
+      transactionId: transactions.id,
+      date: transactions.date,
+      createdAt: transactions.createdAt,
+      tradeType: trades.tradeType,
+      quantity: trades.quantity,
+    })
+    .from(trades)
+    .innerJoin(transactions, eq(trades.transactionId, transactions.id))
+    .where(and(eq(transactions.accountId, accountId), eq(trades.symbol, symbol)))
+    .orderBy(asc(transactions.date), asc(transactions.createdAt), asc(transactions.id))
+    .all();
+
+  const rows = dbRows
+    .filter(
+      (r) =>
+        r.transactionId !== opts?.excludeTxId &&
+        r.transactionId !== opts?.overrideTx?.transactionId,
+    )
+    .map((r) => ({ ...r }));
+
+  if (opts?.overrideTx) {
+    rows.push({
+      transactionId: opts.overrideTx.transactionId,
+      date: opts.overrideTx.date,
+      createdAt: opts.overrideTx.createdAt ?? '9999-12-31 23:59:59',
+      tradeType: opts.overrideTx.tradeType,
+      quantity: opts.overrideTx.quantity,
+    });
+  }
+  if (opts?.extraTrades) {
+    for (const extra of opts.extraTrades) {
+      rows.push({
+        transactionId: extra.transactionId,
+        date: extra.date,
+        createdAt: '9999-12-31 23:59:59',
+        tradeType: extra.tradeType,
+        quantity: extra.quantity,
+      });
+    }
+  }
+
+  rows.sort(
+    (a, b) =>
+      a.date.localeCompare(b.date) ||
+      a.createdAt.localeCompare(b.createdAt) ||
+      a.transactionId.localeCompare(b.transactionId),
+  );
+
+  let shares = 0n;
+  for (const r of rows) {
+    const qty = parseQuantityScaled(r.quantity);
+    if (qty === null || qty <= 0n) continue;
+    if (r.tradeType === 'buy') {
+      shares += qty;
+    } else if (r.tradeType === 'sell') {
+      if (qty > shares) {
+        return `Cannot sell ${r.quantity} shares of ${symbol} on ${r.date}: only ${formatQuantityScaled(shares)} held`;
+      }
+      shares -= qty;
+    }
+  }
+  return null;
 }
 
 /** Total market value of holdings for one account as of `asOfDate`. */
@@ -220,8 +342,26 @@ export function accountHoldingsValue(
 export function allInvestmentHoldingsValues(
   asOfDate = new Date().toISOString().slice(0, 10),
 ): Map<string, number> {
-  const result = new Map<string, number>();
-  const rows = db
+  const ctx = currencyContext();
+  return investmentHoldingsTimeline([asOfDate], ctx).get(asOfDate) ?? new Map<string, number>();
+}
+
+/**
+ * Batch holdings market value (in each account's currency) for every investment account
+ * across a sorted list of `dates`, using 2 queries total instead of N+1 per-date queries.
+ */
+export function investmentHoldingsTimeline(
+  dates: string[],
+  ctx: CurrencyContext = currencyContext(),
+): Map<string, Map<string, number>> {
+  const timeline = new Map<string, Map<string, number>>();
+  for (const d of dates) timeline.set(d, new Map<string, number>());
+  if (!dates.length) return timeline;
+
+  const sortedDates = [...new Set(dates)].sort();
+  const maxDate = sortedDates[sortedDates.length - 1];
+
+  const tradeRows = db
     .select({
       accountId: transactions.accountId,
       accountType: accounts.type,
@@ -235,41 +375,86 @@ export function allInvestmentHoldingsValues(
     .from(trades)
     .innerJoin(transactions, eq(trades.transactionId, transactions.id))
     .innerJoin(accounts, eq(transactions.accountId, accounts.id))
-    .where(lte(transactions.date, asOfDate))
-    .orderBy(asc(transactions.date), asc(transactions.createdAt))
+    .where(lte(transactions.date, maxDate))
+    .orderBy(asc(transactions.date), asc(transactions.createdAt), asc(transactions.id))
+    .all()
+    .filter((r) => isInvestmentType(r.accountType));
+
+  if (!tradeRows.length) return timeline;
+
+  const allSymbols = [...new Set(tradeRows.map((r) => r.symbol))];
+  const priceRows = db
+    .select()
+    .from(tickerPrices)
+    .where(and(inArray(tickerPrices.symbol, allSymbols), lte(tickerPrices.date, maxDate)))
+    .orderBy(asc(tickerPrices.date))
     .all();
 
-  if (!rows.length) return result;
+  const pricesBySymbol = new Map<string, typeof priceRows>();
+  for (const p of priceRows) {
+    const list = pricesBySymbol.get(p.symbol) ?? [];
+    list.push(p);
+    pricesBySymbol.set(p.symbol, list);
+  }
+  for (const list of pricesBySymbol.values()) {
+    list.sort(
+      (a, b) =>
+        a.date.localeCompare(b.date) ||
+        (SOURCE_PRIORITY[a.source] ?? 0) - (SOURCE_PRIORITY[b.source] ?? 0),
+    );
+  }
 
-  const byAccount = new Map<string, typeof rows>();
-  for (const r of rows) {
-    if (!isInvestmentType(r.accountType)) continue;
-    const list = byAccount.get(r.accountId) ?? [];
+  const tradesByAccount = new Map<string, typeof tradeRows>();
+  for (const r of tradeRows) {
+    const list = tradesByAccount.get(r.accountId) ?? [];
     list.push(r);
-    byAccount.set(r.accountId, list);
+    tradesByAccount.set(r.accountId, list);
   }
 
-  const positionsByAccount = new Map<string, Map<string, PositionAccumulator>>();
-  const allSymbols = new Set<string>();
-  for (const [acctId, acctRows] of byAccount) {
-    const posMap = accumulatePositions(acctRows);
-    positionsByAccount.set(acctId, posMap);
-    for (const [sym, pos] of posMap) {
-      if (pos.shares > 0n) allSymbols.add(sym);
+  for (const [acctId, acctTrades] of tradesByAccount) {
+    const targetCurrency = ctx.currencies.get(acctId) ?? ctx.budget ?? 'USD';
+    const posMap = new Map<string, { shares: bigint; lastTradePrice: number }>();
+    let tradeIdx = 0;
+
+    for (const d of sortedDates) {
+      while (tradeIdx < acctTrades.length && acctTrades[tradeIdx].date <= d) {
+        const r = acctTrades[tradeIdx++];
+        const qty = parseQuantityScaled(r.quantity);
+        if (qty === null || qty <= 0n) continue;
+        const pos = posMap.get(r.symbol) ?? { shares: 0n, lastTradePrice: r.price };
+        pos.lastTradePrice = r.price;
+        if (r.tradeType === 'buy') pos.shares += qty;
+        else if (r.tradeType === 'sell') pos.shares = qty >= pos.shares ? 0n : pos.shares - qty;
+        posMap.set(r.symbol, pos);
+      }
+
+      let total = 0;
+      for (const [sym, pos] of posMap) {
+        if (pos.shares <= 0n) continue;
+        let chosenPrice: number | null = null;
+        const symPrices = pricesBySymbol.get(sym);
+        if (symPrices) {
+          for (let i = symPrices.length - 1; i >= 0; i--) {
+            const p = symPrices[i];
+            if (p.date > d) continue;
+            const converted = convertPriceToCurrency(
+              p.price,
+              p.currency,
+              targetCurrency,
+              p.date,
+              ctx,
+            );
+            if (converted !== null) {
+              chosenPrice = converted;
+              break;
+            }
+          }
+        }
+        total += multiplyScaledByMinorUnits(pos.shares, chosenPrice ?? pos.lastTradePrice);
+      }
+      timeline.get(d)!.set(acctId, total);
     }
   }
 
-  const priceMap = latestPricesMap([...allSymbols], asOfDate);
-
-  for (const [acctId, posMap] of positionsByAccount) {
-    let total = 0;
-    for (const [sym, pos] of posMap) {
-      if (pos.shares <= 0n) continue;
-      const latestPrice = priceMap.get(sym)?.price ?? pos.lastTradePrice;
-      total += multiplyScaledByMinorUnits(pos.shares, latestPrice);
-    }
-    result.set(acctId, total);
-  }
-
-  return result;
+  return timeline;
 }

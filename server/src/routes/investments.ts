@@ -22,9 +22,11 @@ type SearchHandler = (
 type LatestPriceHandler = (
   symbol: string,
 ) => Promise<{ price: number; date: string; currency: string; source: 'api' } | null>;
+type UrlChecker = (url: string) => void;
 let refreshHandler: RefreshHandler | null = null;
 let searchHandler: SearchHandler | null = null;
 let latestPriceHandler: LatestPriceHandler | null = null;
+let priceUrlChecker: UrlChecker | null = null;
 
 /** Registered by the Node server (`index.ts`) so demo builds don't bundle network/undici code. */
 export function registerPriceRefresher(fn: RefreshHandler) {
@@ -37,6 +39,10 @@ export function registerTickerSearcher(fn: SearchHandler) {
 
 export function registerLatestPriceFetcher(fn: LatestPriceHandler) {
   latestPriceHandler = fn;
+}
+
+export function registerPriceUrlChecker(fn: UrlChecker) {
+  priceUrlChecker = fn;
 }
 
 export const investmentsRouter = Router();
@@ -88,9 +94,29 @@ investmentsRouter.get('/prices/status', (_req, res) => {
 investmentsRouter.put('/prices/settings', (req, res) => {
   const parsed = settingsSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
+  const nextUrl = parsed.data.url !== undefined ? parsed.data.url || null : undefined;
+  if (nextUrl && priceUrlChecker) {
+    try {
+      priceUrlChecker(nextUrl);
+    } catch (err) {
+      return res.status(400).json({
+        error: err instanceof Error ? err.message : 'Invalid price server URL',
+      });
+    }
+  }
+  const prev = getBudgetSettings();
   const patch: Parameters<typeof updateBudgetSettings>[0] = {};
-  if (parsed.data.enabled !== undefined) patch.pricesEnabled = parsed.data.enabled ? 1 : 0;
-  if (parsed.data.url !== undefined) patch.pricesUrl = parsed.data.url || null;
+  if (parsed.data.enabled !== undefined) {
+    patch.pricesEnabled = parsed.data.enabled ? 1 : 0;
+    if (!parsed.data.enabled) patch.pricesLastError = null;
+  }
+  if (nextUrl !== undefined) {
+    patch.pricesUrl = nextUrl;
+    if (nextUrl !== (prev.pricesUrl ?? null)) {
+      patch.pricesLastFetchedAt = null;
+      patch.pricesLastError = null;
+    }
+  }
   const updated = updateBudgetSettings(patch);
   res.json({
     enabled: updated.pricesEnabled === 1,
@@ -146,19 +172,26 @@ investmentsRouter.get('/tickers/search', async (req, res) => {
   res.json(results);
 });
 
+const SOURCE_PRIORITY: Record<string, number> = { manual: 3, api: 2, trade: 1 };
+
 // GET /api/investments/prices/:symbol/latest — most recent price from DB (or API if enabled)
 investmentsRouter.get('/prices/:symbol/latest', async (req, res) => {
-  const symbol = req.params.symbol.trim().toUpperCase();
-  if (!symbol) return res.json(null);
+  const parsedSymbol = symbolSchema.safeParse(req.params.symbol);
+  if (!parsedSymbol.success) return res.status(400).json({ error: 'Invalid ticker symbol' });
+  const symbol = parsedSymbol.data;
 
-  const dbPrice = db
+  const dbRows = db
     .select()
     .from(tickerPrices)
     .where(eq(tickerPrices.symbol, symbol))
     .orderBy(desc(tickerPrices.date))
-    .limit(1)
-    .get();
-  if (dbPrice) {
+    .limit(5)
+    .all();
+  if (dbRows.length) {
+    const latestDate = dbRows[0].date;
+    const dbPrice = dbRows
+      .filter((r) => r.date === latestDate)
+      .sort((a, b) => (SOURCE_PRIORITY[b.source] ?? 0) - (SOURCE_PRIORITY[a.source] ?? 0))[0];
     return res.json({
       symbol,
       price: dbPrice.price,

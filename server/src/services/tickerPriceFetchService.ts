@@ -104,8 +104,11 @@ export function pricesFromChartResponse(
   for (let i = 0; i < timestamps.length; i++) {
     const ts = timestamps[i];
     const close = closes[i];
+    if (typeof ts !== 'number' || !Number.isFinite(ts)) continue;
     if (typeof close !== 'number' || !Number.isFinite(close) || close <= 0) continue;
-    const date = new Date(ts * 1000).toISOString().slice(0, 10);
+    const d = new Date(ts * 1000);
+    if (Number.isNaN(d.getTime())) continue;
+    const date = d.toISOString().slice(0, 10);
     if (seenDates.has(date)) continue;
     seenDates.add(date);
     const price = decimalToMinor(close.toFixed(minor), minor);
@@ -182,10 +185,12 @@ export async function refreshTickerPrices(onlySymbol?: string): Promise<{ update
   const base = url.replace(/\/+$/, '');
   const symbols = tradedSymbolsWithRange().filter((s) => !onlySymbol || s.symbol === onlySymbol);
   if (!symbols.length) {
-    updateBudgetSettings({
-      pricesLastFetchedAt: new Date().toISOString(),
-      pricesLastError: null,
-    });
+    if (!onlySymbol) {
+      updateBudgetSettings({
+        pricesLastFetchedAt: new Date().toISOString(),
+        pricesLastError: null,
+      });
+    }
     return { updated: 0 };
   }
 
@@ -209,14 +214,17 @@ export async function refreshTickerPrices(onlySymbol?: string): Promise<{ update
       upsertPrices(rows);
       updated += rows.length;
     }
-    updateBudgetSettings({
-      pricesLastFetchedAt: new Date().toISOString(),
-      pricesLastError: null,
-    });
+    if (!onlySymbol) {
+      updateBudgetSettings({
+        pricesLastFetchedAt: new Date().toISOString(),
+        pricesLastError: null,
+      });
+    } else {
+      updateBudgetSettings({ pricesLastError: null });
+    }
     return { updated };
   } catch (err) {
-    const message =
-      err instanceof PriceFetchError ? err.message : "Couldn't refresh ticker prices";
+    const message = err instanceof PriceFetchError ? err.message : "Couldn't refresh ticker prices";
     updateBudgetSettings({ pricesLastError: message });
     throw err;
   }

@@ -42,6 +42,7 @@ import {
   investmentsRouter,
   registerLatestPriceFetcher,
   registerPriceRefresher,
+  registerPriceUrlChecker,
   registerTickerSearcher,
 } from './routes/investments.js';
 import { DEFAULT_RATES_URL, fetchRates, fetchRatesIfDue } from './services/rateFetchService.js';
@@ -119,6 +120,9 @@ app.use('/api/goals', goalsRouter);
 setRateDownloader({ download: fetchRates, checkUrl: assertSafeUrl, defaultUrl: DEFAULT_RATES_URL });
 app.use('/api/currency', currencyRouter);
 registerPriceRefresher(refreshTickerPrices);
+registerPriceUrlChecker((url) => {
+  assertSafeUrl(url);
+});
 registerTickerSearcher(searchTickers);
 registerLatestPriceFetcher(fetchLatestTickerPrice);
 app.use('/api/investments', investmentsRouter);

@@ -7,8 +7,10 @@ import type {
   TradeInput,
 } from '../types';
 
-export const getAccountHoldings = (accountId: string) =>
-  apiFetch<Holding[]>(`/investments/accounts/${accountId}/holdings`);
+export const getAccountHoldings = (accountId: string, asOf?: string) =>
+  apiFetch<Holding[]>(
+    `/investments/accounts/${accountId}/holdings${asOf ? `?asOf=${encodeURIComponent(asOf)}` : ''}`,
+  );
 
 export const getInvestmentPriceStatus = () =>
   apiFetch<InvestmentPriceStatus>('/investments/prices/status');

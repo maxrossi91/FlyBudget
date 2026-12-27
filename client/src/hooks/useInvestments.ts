@@ -10,10 +10,10 @@ import {
 } from '../api/investments';
 import type { TradeInput } from '../types';
 
-export function useAccountHoldings(accountId: string, enabled = true) {
+export function useAccountHoldings(accountId: string, enabled = true, asOf?: string) {
   return useQuery({
-    queryKey: ['holdings', accountId],
-    queryFn: () => getAccountHoldings(accountId),
+    queryKey: ['holdings', accountId, asOf ?? ''],
+    queryFn: () => getAccountHoldings(accountId, asOf),
     enabled: enabled && !!accountId,
   });
 }

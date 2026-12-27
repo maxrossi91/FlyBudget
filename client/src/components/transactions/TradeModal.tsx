@@ -8,7 +8,7 @@ import { AmountFields, useAmountValidity } from '../ui/amountValidity';
 import { CategoryPicker } from './CategoryPicker';
 import { selectorInputClass } from './MerchantSelect';
 import { useCreateTransaction } from '../../hooks/useTransactions';
-import { useLinkTransactionTrade } from '../../hooks/useInvestments';
+import { useAccountHoldings, useLinkTransactionTrade } from '../../hooks/useInvestments';
 import { useAccountCurrency } from '../../hooks/useCurrency';
 import { getLatestTickerPrice, searchTickers } from '../../api/investments';
 import { formatMoney } from '../../utils/currency';
@@ -94,6 +94,10 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
     setShowCategoryPicker(false);
   }, [isOpen, transaction]);
 
+  const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(date);
+  const { data: holdingsAsOf } = useAccountHoldings(accountId, isOpen && dateValid, date);
+  const effectiveHoldings = holdingsAsOf ?? holdings;
+
   // Close dropdown on outside click
   useEffect(() => {
     function onDocClick(e: MouseEvent) {
@@ -109,7 +113,7 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
   useEffect(() => {
     if (!isOpen) return;
     const q = symbol.trim().toUpperCase();
-    const localMatches: TickerSearchResult[] = holdings
+    const localMatches: TickerSearchResult[] = effectiveHoldings
       .filter((h) => !q || h.symbol.includes(q))
       .map((h) => ({ symbol: h.symbol, name: `${h.shares} shares held`, assetType: 'Stock' }));
 
@@ -136,10 +140,10 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isOpen, symbol, holdings]);
+  }, [isOpen, symbol, effectiveHoldings]);
 
   const cleanSymbol = symbol.trim().toUpperCase();
-  const matchedHolding = holdings.find((h) => h.symbol === cleanSymbol);
+  const matchedHolding = effectiveHoldings.find((h) => h.symbol === cleanSymbol);
   const qtyNum = QTY_RE.test(quantity.trim()) ? Number(quantity.trim()) : 0;
   const existingSoldSameSymbol =
     transaction?.trade?.tradeType === 'sell' && transaction.trade.symbol === cleanSymbol
@@ -153,7 +157,6 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
 
   const symbolValid = /^[A-Z0-9.-]{1,20}$/.test(cleanSymbol);
   const qtyValid = qtyNum > 0;
-  const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(date);
   const canSubmit =
     symbolValid && qtyValid && !oversold && price >= 0 && amountValid && dateValid && !isPending;
 
@@ -251,8 +254,8 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
           </button>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <div ref={symbolBoxRef} className="relative">
+        <div className="grid grid-cols-2 max-sm:grid-cols-1 gap-3">
+          <div ref={symbolBoxRef} className="relative min-w-0">
             <label
               htmlFor="trade-symbol"
               className="block text-xs font-medium text-text-secondary mb-1"
@@ -328,8 +331,8 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-3">
-          <div>
+        <div className="grid grid-cols-2 max-sm:grid-cols-1 gap-3">
+          <div className="min-w-0">
             <label
               htmlFor="trade-date"
               className="block text-xs font-medium text-text-secondary mb-1"
@@ -340,11 +343,12 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
               id="trade-date"
               type="date"
               value={date}
+              disabled={isLinking}
               onChange={(e) => setDate(e.target.value)}
-              className={inputClass}
+              className={`${inputClass} ${isLinking ? 'opacity-60 cursor-not-allowed' : ''}`}
             />
           </div>
-          <div>
+          <div className="min-w-0">
             <label
               htmlFor="trade-qty"
               className="block text-xs font-medium text-text-secondary mb-1"
@@ -361,16 +365,14 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
               className={inputClass}
             />
             {oversold && (
-              <p className="mt-1 text-[11px] text-negative">
-                Only {matchedHolding?.shares ?? '0'} shares held
-              </p>
+              <p className="mt-1 text-[11px] text-negative">Only {heldNum} shares held</p>
             )}
           </div>
         </div>
 
         <AmountFields report={report}>
-          <div className="grid grid-cols-2 gap-3">
-            <div>
+          <div className="grid grid-cols-2 max-sm:grid-cols-1 gap-3">
+            <div className="min-w-0">
               <label
                 htmlFor="trade-price"
                 className="block text-xs font-medium text-text-secondary mb-1"

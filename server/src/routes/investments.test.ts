@@ -4,11 +4,14 @@ import type { AddressInfo } from 'net';
 import type { Server } from 'http';
 import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { db } from '../db/index.js';
+import { budgetSettings, exchangeRates, tickerPrices } from '../db/schema.js';
 import { accountsRouter } from './accounts.js';
 import { transactionsRouter } from './transactions.js';
-import { investmentsRouter } from './investments.js';
+import { investmentsRouter, registerPriceUrlChecker } from './investments.js';
 import { reportsRouter } from './reports.js';
 import { createBackup, parseBackup, restoreBackup } from '../services/backupService.js';
+import { assertSafeUrl } from '../services/safeFetch.js';
+import { ratesChanged } from '../services/mainAmountService.js';
 
 let server: Server;
 let base: string;
@@ -298,5 +301,154 @@ describe('investment trading and holdings', () => {
     expect(unlinkSell.status).toBe(200);
     holdingsRes = await req('GET', `/investments/accounts/${brokerage.id}/holdings`);
     expect(holdingsRes.body[0]).toMatchObject({ symbol: 'NVDA', shares: '2' });
+
+    // Guard PUT /transactions/:id and DELETE /transactions/:id on trade-linked rows
+    expect((await req('PUT', `/transactions/${buyTx.id}`, { accountId: checking.id })).status).toBe(
+      400,
+    );
+    expect((await req('PUT', `/transactions/${buyTx.id}`, { amount: 100 })).status).toBe(400);
+    expect(
+      (
+        await req('PUT', `/transactions/${buyTx.id}`, {
+          trade: { tradeType: 'buy', symbol: 'NVDA', quantity: '1', price: 100 },
+        })
+      ).status,
+    ).toBe(400);
+
+    // Re-link sell, then deleting the buy must be rejected because sell depends on it
+    expect(
+      (
+        await req('PUT', `/investments/transactions/${sellTx.id}/trade`, {
+          tradeType: 'sell',
+          symbol: 'NVDA',
+          quantity: '2',
+          price: 8_750,
+          fee: 0,
+        })
+      ).status,
+    ).toBe(200);
+    expect((await req('DELETE', `/transactions/${buyTx.id}`)).status).toBe(400);
+  });
+
+  it('enforces import/confirm trade checks, price settings URL safety, symbol latest tie-break, and currency conversion', async () => {
+    registerPriceUrlChecker((u) => {
+      assertSafeUrl(u);
+    });
+
+    const { body: brokerage } = await req('POST', '/accounts', {
+      name: 'FX Brokerage',
+      type: 'investment',
+      startingBalance: 100_000,
+    });
+
+    // Reject import/confirm with wrong sign or oversell
+    expect(
+      (
+        await req('POST', '/transactions/import/confirm', {
+          accountId: brokerage.id,
+          rows: [
+            {
+              date: '2026-04-01',
+              amount: 10_000,
+              importedId: 'bad-buy',
+              trade: { tradeType: 'buy', symbol: 'SAP', quantity: '1', price: 10_000, fee: 0 },
+            },
+          ],
+        })
+      ).status,
+    ).toBe(400);
+
+    expect(
+      (
+        await req('POST', '/transactions/import/confirm', {
+          accountId: brokerage.id,
+          rows: [
+            {
+              date: '2026-04-02',
+              amount: 10_000,
+              importedId: 'oversell-sap',
+              trade: { tradeType: 'sell', symbol: 'SAP', quantity: '1', price: 10_000, fee: 0 },
+            },
+          ],
+        })
+      ).status,
+    ).toBe(400);
+
+    // Valid buy in USD, with EUR ticker price converted via exchange_rates
+    await req('POST', '/transactions', {
+      accountId: brokerage.id,
+      date: '2026-04-01',
+      amount: -10_000,
+      trade: {
+        tradeType: 'buy',
+        symbol: 'SAP',
+        assetType: 'Stock',
+        quantity: '1',
+        price: 10_000,
+        fee: 0,
+      },
+    });
+    db.insert(exchangeRates)
+      .values({
+        id: 'er-eur-usd',
+        date: '2026-04-05',
+        base: 'EUR',
+        quote: 'USD',
+        rate: '1.1',
+        source: 'manual',
+      })
+      .run();
+    ratesChanged();
+    db.insert(tickerPrices)
+      .values([
+        {
+          id: 'api:2026-04-05:SAP',
+          symbol: 'SAP',
+          date: '2026-04-05',
+          price: 10_000,
+          currency: 'EUR',
+          source: 'api',
+        },
+        {
+          id: 'manual:2026-04-05:SAP',
+          symbol: 'SAP',
+          date: '2026-04-05',
+          price: 12_000,
+          currency: 'EUR',
+          source: 'manual',
+        },
+      ])
+      .run();
+
+    // latest endpoint validates symbol and prefers manual > api on same date
+    expect((await req('GET', '/investments/prices/bad$sym/latest')).status).toBe(400);
+    const latest = await req('GET', '/investments/prices/SAP/latest');
+    expect(latest.status).toBe(200);
+    expect(latest.body).toMatchObject({ symbol: 'SAP', price: 12_000, source: 'manual' });
+
+    // Holdings converts EUR 120.00 -> USD 132.00 (13200 cents)
+    const holdings = await req(
+      'GET',
+      `/investments/accounts/${brokerage.id}/holdings?asOf=2026-04-05`,
+    );
+    expect(holdings.body[0]).toMatchObject({
+      symbol: 'SAP',
+      latestPrice: 13_200,
+      marketValue: 13_200,
+    });
+
+    // Net worth timeline includes holdings
+    const nw = await req('GET', '/reports/net-worth?from=2026-04&to=2026-04');
+    expect(nw.status).toBe(200);
+
+    // Price settings rejects private URL and clears error when disabled
+    expect(
+      (await req('PUT', '/investments/prices/settings', { url: 'https://127.0.0.1/prices' }))
+        .status,
+    ).toBe(400);
+    db.update(budgetSettings).set({ pricesLastError: 'old error' }).run();
+    const disabled = await req('PUT', '/investments/prices/settings', { enabled: false });
+    expect(disabled.status).toBe(200);
+    expect(disabled.body.lastError).toBeNull();
   });
 });

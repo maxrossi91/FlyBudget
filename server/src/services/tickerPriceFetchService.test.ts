@@ -53,4 +53,21 @@ describe('pricesFromChartResponse', () => {
     expect(mapQuoteTypeToAssetType('CRYPTOCURRENCY')).toBe('Crypto');
     expect(mapQuoteTypeToAssetType('INDEX')).toBeNull();
   });
+
+  it('skips out-of-range timestamps without throwing RangeError', () => {
+    const body = {
+      chart: {
+        result: [
+          {
+            meta: { currency: 'USD' },
+            timestamp: [1e15, 1733356800],
+            indicators: { quote: [{ close: [100, 242.65] }] },
+          },
+        ],
+      },
+    };
+    const rows = pricesFromChartResponse('AAPL', body);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].price).toBe(24265);
+  });
 });

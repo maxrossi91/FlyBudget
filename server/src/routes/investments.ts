@@ -242,6 +242,9 @@ investmentsRouter.put('/transactions/:id/trade', (req, res) => {
   if (existing.transferTransactionId) {
     return res.status(400).json({ error: 'Transfers cannot be linked to a trade' });
   }
+  if (existing.isAdjustment === 1) {
+    return res.status(400).json({ error: 'Balance adjustments cannot be linked to a trade' });
+  }
 
   const account = db.select().from(accounts).where(eq(accounts.id, existing.accountId)).get();
   if (!account || !isInvestmentType(account.type)) {

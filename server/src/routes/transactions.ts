@@ -611,13 +611,12 @@ transactionsRouter.post('/import/preview', (req, res) => {
   const importedIds = rows.map((r) => r.importedId);
   const existingSet = new Set<string | null>();
 
-  if (importedIds.length) {
+  for (let i = 0; i < importedIds.length; i += 500) {
+    const chunk = importedIds.slice(i, i + 500);
     const existing = db
       .select({ importedId: transactions.importedId })
       .from(transactions)
-      .where(
-        and(eq(transactions.accountId, accountId), inArray(transactions.importedId, importedIds)),
-      )
+      .where(and(eq(transactions.accountId, accountId), inArray(transactions.importedId, chunk)))
       .all();
     for (const e of existing) existingSet.add(e.importedId);
   }
@@ -734,16 +733,6 @@ transactionsRouter.post('/import/confirm', (req, res) => {
 // A split's parts and a transfer's other side are separate rows: keep them in step with
 // the row being edited, so budgets and both accounts agree on dates and amounts.
 transactionsRouter.put('/:id', (req, res) => {
-  if (
-    req.body &&
-    typeof req.body === 'object' &&
-    'trade' in req.body &&
-    req.body.trade !== undefined
-  ) {
-    return res
-      .status(400)
-      .json({ error: 'Use PUT /api/investments/transactions/:id/trade to update trade details' });
-  }
   if (
     req.body &&
     typeof req.body === 'object' &&

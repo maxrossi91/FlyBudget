@@ -361,7 +361,13 @@ export function ImportModal({ isOpen, onClose, accountId }: Props) {
       const idx = roles.indexOf(role);
       return idx === -1 ? [] : rawRows.map((row) => row[idx] ?? '');
     };
-    const amounts = [...column('amount'), ...column('inflow'), ...column('outflow')];
+    const amounts = [
+      ...column('amount'),
+      ...column('inflow'),
+      ...column('outflow'),
+      ...column('price'),
+      ...column('fee'),
+    ];
     return {
       dateFormat: detectDateFormat(column('date')),
       numberFormat: detectNumberFormat(amounts),

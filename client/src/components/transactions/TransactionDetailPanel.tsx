@@ -153,6 +153,7 @@ export function TransactionDetailPanel({
     !isTransfer &&
     !isSplitParent &&
     !tx.parentTransactionId &&
+    !tx.isAdjustment &&
     canSave;
   const splitButton = splittable && canSave && (
     <Button
@@ -398,38 +399,47 @@ export function TransactionDetailPanel({
               )}
             </div>
           ) : tx.trade ? (
-            <div className="flex items-center gap-2 px-3 py-2.5 bg-surface-alt rounded-lg border border-border-light">
-              <TrendingUp size={14} className="text-brand-600 shrink-0" />
-              <div className="flex-1 min-w-0">
-                <p className="text-sm font-medium text-text truncate">
-                  {tx.trade.tradeType === 'buy' ? 'Buy' : 'Sell'} {tx.trade.symbol}
-                  {tx.trade.assetType ? ` (${tx.trade.assetType})` : ''}
-                </p>
-                <p className="text-xs text-text-tertiary tabular-nums">
-                  {tx.trade.quantity} × {formatMoney(tx.trade.price, currency)}
-                  {tx.trade.fee > 0 ? ` · Fee ${formatMoney(tx.trade.fee, currency)}` : ''}
-                </p>
+            <>
+              <div className="flex items-center gap-2 px-3 py-2.5 bg-surface-alt rounded-lg border border-border-light">
+                <TrendingUp size={14} className="text-brand-600 shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-medium text-text truncate">
+                    {tx.trade.tradeType === 'buy' ? 'Buy' : 'Sell'} {tx.trade.symbol}
+                    {tx.trade.assetType ? ` (${tx.trade.assetType})` : ''}
+                  </p>
+                  <p className="text-xs text-text-tertiary tabular-nums">
+                    {tx.trade.quantity} × {formatMoney(tx.trade.price, currency)}
+                    {tx.trade.fee > 0 ? ` · Fee ${formatMoney(tx.trade.fee, currency)}` : ''}
+                  </p>
+                </div>
+                {!isReconciled && canSave && (
+                  <>
+                    <button
+                      onClick={() => setShowTrade(true)}
+                      className="p-1 rounded text-text-tertiary hover:text-brand-600 hover:bg-surface transition-colors"
+                      title="Edit trade details"
+                    >
+                      <Pencil size={14} />
+                    </button>
+                    <button
+                      onClick={() => unlinkTrade.mutate(tx.id)}
+                      disabled={unlinkTrade.isPending}
+                      className="p-1 rounded text-text-tertiary hover:text-caution hover:bg-caution-subtle transition-colors"
+                      title="Unlink trade"
+                    >
+                      <Unlink size={14} />
+                    </button>
+                  </>
+                )}
               </div>
-              {!isReconciled && canSave && (
-                <>
-                  <button
-                    onClick={() => setShowTrade(true)}
-                    className="p-1 rounded text-text-tertiary hover:text-brand-600 hover:bg-surface transition-colors"
-                    title="Edit trade details"
-                  >
-                    <Pencil size={14} />
-                  </button>
-                  <button
-                    onClick={() => unlinkTrade.mutate(tx.id)}
-                    disabled={unlinkTrade.isPending}
-                    className="p-1 rounded text-text-tertiary hover:text-caution hover:bg-caution-subtle transition-colors"
-                    title="Unlink trade"
-                  >
-                    <Unlink size={14} />
-                  </button>
-                </>
+              {unlinkTrade.isError && (
+                <p role="alert" className="mt-1 text-xs text-negative">
+                  {unlinkTrade.error instanceof Error
+                    ? unlinkTrade.error.message
+                    : 'Failed to unlink trade'}
+                </p>
               )}
-            </div>
+            </>
           ) : (
             <div className="relative flex items-center gap-2">
               <button

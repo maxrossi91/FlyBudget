@@ -32,6 +32,7 @@ export function useCreateTransaction() {
           await txApi.deleteTransaction(created.id);
           qc.invalidateQueries({ queryKey: ['transactions'] });
           qc.invalidateQueries({ queryKey: ['accounts'] });
+          qc.invalidateQueries({ queryKey: ['holdings'] });
         },
         redo: async () => {
           await txApi.createTransaction({
@@ -42,9 +43,22 @@ export function useCreateTransaction() {
             payeeName: created.payeeName,
             categoryId: created.categoryId,
             notes: created.notes,
+            ...(created.trade
+              ? {
+                  trade: {
+                    tradeType: created.trade.tradeType,
+                    symbol: created.trade.symbol,
+                    assetType: created.trade.assetType ?? null,
+                    quantity: created.trade.quantity,
+                    price: created.trade.price,
+                    fee: created.trade.fee,
+                  },
+                }
+              : {}),
           });
           qc.invalidateQueries({ queryKey: ['transactions'] });
           qc.invalidateQueries({ queryKey: ['accounts'] });
+          qc.invalidateQueries({ queryKey: ['holdings'] });
         },
       });
     },
@@ -166,11 +180,13 @@ export function useDeleteTransaction() {
           });
           qc.invalidateQueries({ queryKey: ['transactions'] });
           qc.invalidateQueries({ queryKey: ['accounts'] });
+          qc.invalidateQueries({ queryKey: ['holdings'] });
         },
         redo: async () => {
           // Can't delete same id (new one was created), just re-delete latest
           // For simplicity, redo of delete is not supported after undo
           qc.invalidateQueries({ queryKey: ['transactions'] });
+          qc.invalidateQueries({ queryKey: ['holdings'] });
         },
       });
     },

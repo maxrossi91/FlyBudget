@@ -12,6 +12,7 @@ import { useAccountHoldings, useLinkTransactionTrade } from '../../hooks/useInve
 import { useAccountCurrency } from '../../hooks/useCurrency';
 import { getLatestTickerPrice, searchTickers } from '../../api/investments';
 import { formatMoney } from '../../utils/currency';
+import { computeTradePreview } from '../../utils/tradeMath';
 import type {
   CategoryGroup,
   Holding,
@@ -144,15 +145,18 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
 
   const cleanSymbol = symbol.trim().toUpperCase();
   const matchedHolding = effectiveHoldings.find((h) => h.symbol === cleanSymbol);
-  const qtyNum = QTY_RE.test(quantity.trim()) ? Number(quantity.trim()) : 0;
   const existingSoldSameSymbol =
     transaction?.trade?.tradeType === 'sell' && transaction.trade.symbol === cleanSymbol
       ? Number(transaction.trade.quantity)
       : 0;
-  const heldNum = (matchedHolding ? Number(matchedHolding.shares) : 0) + existingSoldSameSymbol;
-  const oversold = tradeType === 'sell' && qtyNum > 0 && qtyNum > heldNum;
-  const grossCents = Math.round(qtyNum * price);
-  const totalCash = tradeType === 'buy' ? -(grossCents + fee) : grossCents - fee;
+  const { qtyNum, heldNum, oversold, totalCash } = computeTradePreview({
+    tradeType,
+    quantity,
+    price,
+    fee,
+    heldShares: matchedHolding ? Number(matchedHolding.shares) : 0,
+    existingSoldSameSymbol,
+  });
   const isPending = createTx.isPending || linkTrade.isPending;
 
   const symbolValid = /^[A-Z0-9.-]{1,20}$/.test(cleanSymbol);

@@ -492,13 +492,7 @@ const TRADE_BUY_WORDS = new Set([
   'dividend reinvestment',
   'buy to open',
 ]);
-const TRADE_SELL_WORDS = new Set([
-  'sell',
-  'sold',
-  'market sell',
-  'limit sell',
-  'sell to close',
-]);
+const TRADE_SELL_WORDS = new Set(['sell', 'sold', 'market sell', 'limit sell', 'sell to close']);
 const CASH_ACTION_WORDS = new Set([
   'dividend',
   'div',
@@ -540,16 +534,42 @@ export function readTradeAction(raw: string | undefined): 'buy' | 'sell' | 'cash
   return null;
 }
 
+const QUANTITY_SCALE = 100_000_000n;
+const HALF_QUANTITY_SCALE = 50_000_000n;
+const MAX_QUANTITY_SCALED = 999_999_999_999n * QUANTITY_SCALE + 99_999_999n;
+
 function parseImportQuantity(raw: string | undefined, numberFormat: NumberFormat): string | null {
   const s = (raw ?? '').trim();
   if (!s) return null;
-  const normalized =
-    numberFormat === 'comma' ? s.replace(/\./g, '').replace(',', '.') : s.replace(/,/g, '');
-  const m = /^(\d{1,12})(?:\.(\d{1,8}))?$/.exec(normalized);
+  const intPattern =
+    numberFormat === 'comma'
+      ? /^(\d+|\d{1,3}(?:\.\d{3})*)(?:,(\d{1,8}))?$/
+      : /^(\d+|\d{1,3}(?:,\d{3})*)(?:\.(\d{1,8}))?$/;
+  const m = intPattern.exec(s);
   if (!m) return null;
-  const num = Number(normalized);
-  if (!Number.isFinite(num) || num <= 0) return null;
-  return m[2] ? `${BigInt(m[1])}.${m[2].replace(/0+$/, '') || '0'}`.replace(/\.0$/, '') : String(BigInt(m[1]));
+  const intPart = m[1].replace(/[.,]/g, '');
+  if (intPart.length > 12) return null;
+  const fracPart = m[2] ?? '';
+  const scaled = BigInt(intPart) * QUANTITY_SCALE + BigInt(fracPart.padEnd(8, '0'));
+  if (scaled <= 0n || scaled > MAX_QUANTITY_SCALED) return null;
+  const trimmedFrac = fracPart.replace(/0+$/, '');
+  const whole = BigInt(intPart).toString();
+  return trimmedFrac ? `${whole}.${trimmedFrac}` : whole;
+}
+
+function quantityToScaledBigInt(normalized: string): bigint {
+  const [intPart, fracPart = ''] = normalized.split('.');
+  return BigInt(intPart) * QUANTITY_SCALE + BigInt(fracPart.padEnd(8, '0'));
+}
+
+function multiplyScaledByMinor(qtyScaled: bigint, minorPrice: number): number {
+  const product = qtyScaled * BigInt(minorPrice);
+  return Number((product + HALF_QUANTITY_SCALE) / QUANTITY_SCALE);
+}
+
+function divRoundBigInt(numerator: bigint, denominator: bigint): bigint {
+  if (numerator >= 0n) return (numerator + denominator / 2n) / denominator;
+  return -((-numerator + denominator / 2n) / denominator);
 }
 
 // What banks write in a direction column, lowercased and without dots
@@ -717,8 +737,10 @@ export function buildImportRows(
 
     const rawAction = actionIdx !== -1 ? raw[actionIdx]?.trim() : undefined;
     const rawSymbol = symbolIdx !== -1 ? raw[symbolIdx]?.trim().toUpperCase() : '';
-    const parsedQty = quantityIdx !== -1 ? parseImportQuantity(raw[quantityIdx], numberFormat) : null;
+    const parsedQty =
+      quantityIdx !== -1 ? parseImportQuantity(raw[quantityIdx], numberFormat) : null;
 
+    const hasAmountCol = amountIdx !== -1 || inflowIdx !== -1 || outflowIdx !== -1;
     let amount: number | null = null;
     if (amountIdx !== -1) {
       amount = cellAmount(amountIdx, raw);
@@ -727,6 +749,15 @@ export function buildImportRows(
       const inf = sideAmount(inflowIdx, raw);
       const out = sideAmount(outflowIdx, raw);
       amount = inf === null || out === null ? null : inf !== 0 ? Math.abs(inf) : -Math.abs(out);
+    }
+    if (hasAmountCol && amount === null) {
+      const cells = amountIdx !== -1 ? [amountIdx] : [inflowIdx, outflowIdx];
+      const value = cells
+        .map((idx) => (idx !== -1 ? (raw[idx] ?? '') : ''))
+        .filter(Boolean)
+        .join(' / ');
+      skipped.push({ row: i + 1, field: 'amount', value });
+      return;
     }
     if (amount !== null && directionIdx !== -1) {
       // Banks like ING write every amount as positive and the direction beside it
@@ -739,21 +770,35 @@ export function buildImportRows(
     }
 
     // Determine whether this row is a buy/sell trade or a cash entry (dividend, interest, transfer)
-    let actionKind: 'buy' | 'sell' | 'cash' = 'cash';
+    let actionKind: 'buy' | 'sell' | 'cash' | null = 'cash';
     if (actionIdx !== -1) {
       const classified = readTradeAction(rawAction);
       if (classified) {
         actionKind = classified;
       } else if (rawSymbol && parsedQty) {
-        actionKind = (amount ?? 0) < 0 ? 'buy' : 'sell';
+        actionKind = amount !== null && amount !== 0 ? (amount < 0 ? 'buy' : 'sell') : null;
       } else {
         actionKind = 'cash';
       }
     } else if (rawSymbol && parsedQty) {
-      actionKind = (amount ?? 0) < 0 ? 'buy' : 'sell';
+      actionKind = amount !== null && amount !== 0 ? (amount < 0 ? 'buy' : 'sell') : null;
     }
 
-    const feeCents = feeIdx !== -1 ? Math.abs(cellAmount(feeIdx, raw) ?? 0) : 0;
+    if (actionKind === null) {
+      skipped.push({
+        row: i + 1,
+        field: 'trade',
+        value: [rawAction, rawSymbol, raw[quantityIdx] ?? ''].filter(Boolean).join(' '),
+      });
+      return;
+    }
+
+    const rawFee = feeIdx !== -1 ? cellAmount(feeIdx, raw) : 0;
+    if (actionKind !== 'cash' && rawFee === null) {
+      skipped.push({ row: i + 1, field: 'trade', value: raw[feeIdx] ?? '' });
+      return;
+    }
+    const feeCents = Math.abs(rawFee ?? 0);
 
     if (actionKind === 'buy' || actionKind === 'sell') {
       if (!rawSymbol || !/^[A-Z0-9.-]{1,20}$/.test(rawSymbol) || !parsedQty) {
@@ -764,23 +809,36 @@ export function buildImportRows(
         });
         return;
       }
-      const qtyNum = Number(parsedQty);
-      let unitPrice = priceIdx !== -1 ? Math.abs(cellAmount(priceIdx, raw) ?? 0) : 0;
+      const rawPrice = priceIdx !== -1 ? cellAmount(priceIdx, raw) : 0;
+      if (rawPrice === null) {
+        skipped.push({ row: i + 1, field: 'trade', value: raw[priceIdx] ?? '' });
+        return;
+      }
+      const qtyScaled = quantityToScaledBigInt(parsedQty);
+      let unitPrice = Math.abs(rawPrice);
       if (amount === null || amount === 0) {
-        const gross = Math.round(qtyNum * unitPrice);
+        const gross = multiplyScaledByMinor(qtyScaled, unitPrice);
         amount = actionKind === 'buy' ? -(gross + feeCents) : gross - feeCents;
       } else {
         amount = actionKind === 'buy' ? -Math.abs(amount) : Math.abs(amount);
-        if (unitPrice === 0 && qtyNum > 0) {
-          unitPrice = Math.round(Math.abs(amount) / qtyNum);
+        if (unitPrice === 0 && qtyScaled > 0n) {
+          const grossTarget =
+            actionKind === 'buy'
+              ? Math.max(0, Math.abs(amount) - feeCents)
+              : Math.abs(amount) + feeCents;
+          unitPrice = Number(divRoundBigInt(BigInt(grossTarget) * QUANTITY_SCALE, qtyScaled));
         }
       }
-      if (!amount) {
-        skipped.push({ row: i + 1, field: 'amount', value: '' });
+      if (
+        !amount ||
+        Math.abs(amount) > MAX_IMPORT_CENTS ||
+        unitPrice > MAX_IMPORT_CENTS ||
+        feeCents > MAX_IMPORT_CENTS
+      ) {
+        skipped.push({ row: i + 1, field: 'amount', value: String(amount || '') });
         return;
       }
-      const payeeName =
-        (payeeIdx !== -1 ? raw[payeeIdx]?.slice(0, 500) : '') || rawSymbol;
+      const payeeName = (payeeIdx !== -1 ? raw[payeeIdx]?.slice(0, 500) : '') || rawSymbol;
       const notes = notesIdx !== -1 ? raw[notesIdx]?.slice(0, 5000) || null : null;
       const sig = `${payeeName}|${actionKind}|${rawSymbol}|${parsedQty}`;
       const key = generateImportId(date, amount, sig);

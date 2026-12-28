@@ -177,6 +177,18 @@ export function useDeleteTransaction() {
             payeeName: snapshot.payeeName,
             categoryId: snapshot.categoryId,
             notes: snapshot.notes,
+            ...(snapshot.trade
+              ? {
+                  trade: {
+                    tradeType: snapshot.trade.tradeType,
+                    symbol: snapshot.trade.symbol,
+                    assetType: snapshot.trade.assetType ?? null,
+                    quantity: snapshot.trade.quantity,
+                    price: snapshot.trade.price,
+                    fee: snapshot.trade.fee,
+                  },
+                }
+              : {}),
           });
           qc.invalidateQueries({ queryKey: ['transactions'] });
           qc.invalidateQueries({ queryKey: ['accounts'] });

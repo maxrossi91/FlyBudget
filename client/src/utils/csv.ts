@@ -831,6 +831,7 @@ export function buildImportRows(
       }
       if (
         !amount ||
+        (actionKind === 'sell' && amount < 0) ||
         Math.abs(amount) > MAX_IMPORT_CENTS ||
         unitPrice > MAX_IMPORT_CENTS ||
         feeCents > MAX_IMPORT_CENTS

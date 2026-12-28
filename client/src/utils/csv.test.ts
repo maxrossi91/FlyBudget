@@ -725,6 +725,8 @@ describe('mixed investment CSV import', () => {
           expect(row.amount).not.toBe(0);
           expect(Math.abs(row.amount)).toBeLessThanOrEqual(1e13);
           if (row.trade) {
+            if (row.trade.tradeType === 'buy') expect(row.amount).toBeLessThan(0);
+            else expect(row.amount).toBeGreaterThan(0);
             expect(row.trade.symbol).toMatch(/^[A-Z0-9.-]{1,20}$/);
             expect(Number(row.trade.quantity)).toBeGreaterThan(0);
             expect(row.trade.price).toBeGreaterThanOrEqual(0);

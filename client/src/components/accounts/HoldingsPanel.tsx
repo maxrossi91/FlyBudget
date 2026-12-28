@@ -82,6 +82,14 @@ export function HoldingsPanel({ holdings, currency }: Props) {
         )}
       </div>
 
+      {refreshPrices.isError && (
+        <p role="alert" className="px-6 py-1.5 text-xs text-negative bg-bg-subtle/60">
+          {refreshPrices.error instanceof Error
+            ? refreshPrices.error.message
+            : 'Failed to refresh prices'}
+        </p>
+      )}
+
       {!collapsed && (
         <div className="overflow-x-auto px-6 pb-3 pt-1">
           <table className="w-full text-sm">

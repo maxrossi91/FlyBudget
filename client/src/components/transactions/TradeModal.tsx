@@ -33,7 +33,6 @@ interface Props {
 const inputClass =
   'block w-full rounded-md border border-border px-3 py-2 text-sm text-text bg-surface placeholder-text-disabled focus:border-brand-600 focus:outline-none focus:ring-1 focus:ring-brand-600';
 
-const QTY_RE = /^\d{1,12}(?:\.\d{1,8})?$/;
 const ASSET_TYPES: TradeAssetType[] = ['Stock', 'ETF', 'Mutual Fund', 'Crypto'];
 const TRADE_CATEGORY_GROUPS: CategoryGroup[] = [
   {

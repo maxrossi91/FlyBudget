@@ -1,43 +1,60 @@
 import { useState, useEffect } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { Button } from '../ui/Button';
+import { SavingPausedHint } from '../connection/SavingPausedHint';
+import { useCanSave } from '../../hooks/useConnection';
 import {
   useInvestmentPriceStatus,
   useRefreshInvestmentPrices,
   useUpdateInvestmentPriceSettings,
 } from '../../hooks/useInvestments';
+import { formatDay } from '../../utils/dates';
 import { IS_DEMO } from '../../demo/demoApi';
 
 export function InvestmentPriceSettings() {
   const { data: status } = useInvestmentPriceStatus();
+  const canSave = useCanSave();
   const updateSettings = useUpdateInvestmentPriceSettings();
   const refresh = useRefreshInvestmentPrices();
   const [url, setUrl] = useState('');
-  const [message, setMessage] = useState<string | null>(null);
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  const savedUrl = status?.url ?? '';
   useEffect(() => {
-    if (status) setUrl(status.url ?? '');
-  }, [status]);
+    setUrl(savedUrl);
+  }, [savedUrl]);
 
   async function handleToggle(enabled: boolean) {
-    setMessage(null);
-    await updateSettings.mutateAsync({ enabled });
+    setStatusMessage(null);
+    setErrorMessage(null);
+    try {
+      await updateSettings.mutateAsync({ enabled });
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to update price settings.');
+    }
   }
 
   async function handleSaveUrl(e: React.FormEvent) {
     e.preventDefault();
-    setMessage(null);
-    await updateSettings.mutateAsync({ url: url.trim() || null });
-    setMessage('Price server URL saved.');
+    setStatusMessage(null);
+    setErrorMessage(null);
+    try {
+      await updateSettings.mutateAsync({ url: url.trim() || null });
+      setStatusMessage('Price server URL saved.');
+    } catch (err) {
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to save price server URL.');
+    }
   }
 
   async function handleRefresh() {
-    setMessage(null);
+    setStatusMessage(null);
+    setErrorMessage(null);
     try {
       const res = await refresh.mutateAsync(undefined);
-      setMessage(`Updated ${res.updated} end-of-day price entries.`);
+      setStatusMessage(`Updated ${res.updated} end-of-day price entries.`);
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : 'Failed to refresh prices.');
+      setErrorMessage(err instanceof Error ? err.message : 'Failed to refresh prices.');
     }
   }
 
@@ -59,12 +76,13 @@ export function InvestmentPriceSettings() {
         </p>
       ) : (
         <div className="space-y-4 rounded-lg border border-border p-4 bg-surface">
-          <label className="flex items-start gap-3 cursor-pointer">
+          <SavingPausedHint />
+          <label className="flex items-start gap-3 cursor-pointer max-md:min-h-11">
             <input
               type="checkbox"
               checked={status?.enabled ?? false}
               onChange={(e) => handleToggle(e.target.checked)}
-              disabled={updateSettings.isPending}
+              disabled={!canSave || updateSettings.isPending}
               className="mt-1 rounded border-border text-brand-600 focus:ring-brand-600"
             />
             <div>
@@ -78,7 +96,10 @@ export function InvestmentPriceSettings() {
           </label>
 
           <form onSubmit={handleSaveUrl} className="space-y-2 pt-2 border-t border-border-light">
-            <label htmlFor="price-server-url" className="block text-xs font-medium text-text-secondary">
+            <label
+              htmlFor="price-server-url"
+              className="block text-xs font-medium text-text-secondary"
+            >
               Custom price server URL (optional, must be https://)
             </label>
             <div className="flex gap-2">
@@ -87,10 +108,16 @@ export function InvestmentPriceSettings() {
                 type="url"
                 value={url}
                 onChange={(e) => setUrl(e.target.value)}
+                disabled={!canSave}
                 placeholder="https://query1.finance.yahoo.com/v8/finance/chart"
-                className="flex-1 rounded-md border border-border px-3 py-1.5 text-sm text-text bg-surface"
+                className="flex-1 rounded-md border border-border px-3 py-1.5 text-sm text-text bg-surface max-md:min-h-11"
               />
-              <Button type="submit" variant="secondary" size="sm" disabled={updateSettings.isPending}>
+              <Button
+                type="submit"
+                variant="secondary"
+                size="sm"
+                disabled={!canSave || updateSettings.isPending || url.trim() === savedUrl}
+              >
                 Save URL
               </Button>
             </div>
@@ -99,7 +126,7 @@ export function InvestmentPriceSettings() {
           <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-border-light">
             <div className="text-xs text-text-tertiary">
               {status?.lastFetchedAt
-                ? `Last updated: ${new Date(status.lastFetchedAt).toLocaleString()}`
+                ? `Last updated: ${formatDay(status.lastFetchedAt.slice(0, 10))}`
                 : 'Never fetched yet'}
               {status?.lastError && (
                 <span className="block text-negative mt-0.5">{status.lastError}</span>
@@ -110,14 +137,23 @@ export function InvestmentPriceSettings() {
               variant="secondary"
               size="sm"
               onClick={handleRefresh}
-              disabled={refresh.isPending}
+              disabled={!canSave || refresh.isPending}
             >
               <RefreshCw size={13} className={refresh.isPending ? 'animate-spin' : ''} />
               {refresh.isPending ? 'Refreshing...' : 'Refresh prices now'}
             </Button>
           </div>
 
-          {message && <p className="text-xs text-text-secondary">{message}</p>}
+          {statusMessage && (
+            <p role="status" className="text-xs text-text-secondary">
+              {statusMessage}
+            </p>
+          )}
+          {errorMessage && (
+            <p role="alert" className="text-xs text-negative">
+              {errorMessage}
+            </p>
+          )}
         </div>
       )}
     </div>

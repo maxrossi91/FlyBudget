@@ -23,6 +23,7 @@ export function HoldingsPanel({ holdings, currency }: Props) {
   const [editing, setEditing] = useState<Holding | null>(null);
   const [manualPrice, setManualPrice] = useState(0);
   const [manualDate, setManualDate] = useState(format(new Date(), 'yyyy-MM-dd'));
+  const [manualError, setManualError] = useState<string | null>(null);
 
   const { data: priceStatus } = useInvestmentPriceStatus();
   const refreshPrices = useRefreshInvestmentPrices();
@@ -31,22 +32,30 @@ export function HoldingsPanel({ holdings, currency }: Props) {
 
   if (holdings.length === 0) return null;
 
+  const manualDateValid = /^\d{4}-\d{2}-\d{2}$/.test(manualDate);
+
   function openPriceEditor(h: Holding) {
     setEditing(h);
     setManualPrice(h.latestPrice);
     setManualDate(format(new Date(), 'yyyy-MM-dd'));
+    setManualError(null);
   }
 
   async function saveManualPrice(e: React.FormEvent) {
     e.preventDefault();
-    if (!editing || manualPrice <= 0 || !allValid) return;
-    await setManual.mutateAsync({
-      symbol: editing.symbol,
-      date: manualDate,
-      price: manualPrice,
-      currency,
-    });
-    setEditing(null);
+    if (!editing || manualPrice <= 0 || !allValid || !manualDateValid) return;
+    setManualError(null);
+    try {
+      await setManual.mutateAsync({
+        symbol: editing.symbol,
+        date: manualDate,
+        price: manualPrice,
+        currency,
+      });
+      setEditing(null);
+    } catch (err) {
+      setManualError(err instanceof Error ? err.message : 'Failed to save price');
+    }
   }
 
   return (
@@ -173,11 +182,19 @@ export function HoldingsPanel({ holdings, currency }: Props) {
               />
             </div>
           </AmountFields>
+          {manualError && (
+            <p role="alert" className="text-xs text-negative">
+              {manualError}
+            </p>
+          )}
           <div className="flex justify-end gap-2 pt-1">
             <Button type="button" variant="secondary" onClick={() => setEditing(null)}>
               Cancel
             </Button>
-            <Button type="submit" disabled={manualPrice <= 0 || !allValid || setManual.isPending}>
+            <Button
+              type="submit"
+              disabled={manualPrice <= 0 || !allValid || !manualDateValid || setManual.isPending}
+            >
               {setManual.isPending ? 'Saving...' : 'Save'}
             </Button>
           </div>

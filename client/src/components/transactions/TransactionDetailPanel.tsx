@@ -134,6 +134,8 @@ export function TransactionDetailPanel({
   const isInvestment = accountType ? accountTypeInfo(accountType).group === 'investments' : false;
   const { data: holdings = [] } = useAccountHoldings(tx.accountId, isInvestment);
   const unlinkTrade = useUnlinkTransactionTrade();
+  const resetUnlinkTrade = unlinkTrade.reset;
+  useEffect(() => resetUnlinkTrade(), [tx.id, resetUnlinkTrade]);
   const canEditCategory = !isReconciled && !isTransfer && !isSplitParent && !tx.trade;
 
   const payeeName = tx.payeeName || (isTransfer ? 'Transfer' : '—');

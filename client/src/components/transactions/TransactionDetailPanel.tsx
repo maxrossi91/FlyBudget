@@ -28,7 +28,7 @@ import type {
   RuleInput,
 } from '../../types';
 
-type EditedField = 'date' | 'payee' | 'notes' | 'category';
+type EditedField = 'date' | 'payee' | 'notes' | 'category' | 'account';
 
 interface Props {
   transaction: Transaction;
@@ -279,6 +279,42 @@ export function TransactionDetailPanel({
           />
           {unsaved.date && <NotSaved />}
         </div>
+
+        {!isTransfer && !tx.parentTransactionId && (
+          <div>
+            <label
+              htmlFor="detail-account"
+              className="text-xs font-medium text-text-secondary mb-1.5 block"
+            >
+              Account
+            </label>
+            <select
+              id="detail-account"
+              aria-label="Account"
+              value={tx.accountId}
+              disabled={isReconciled || !canSave}
+              onChange={(e) => {
+                const nextAccountId = e.target.value;
+                if (nextAccountId && nextAccountId !== tx.accountId) {
+                  trackSave(
+                    'account',
+                    updateTx.mutateAsync({ id: tx.id, data: { accountId: nextAccountId } }),
+                  );
+                }
+              }}
+              className={inputCls}
+            >
+              {accounts
+                .filter((a) => !a.closedAt || a.id === tx.accountId)
+                .map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))}
+            </select>
+            {unsaved.account && <NotSaved retry="Select an account again to retry." />}
+          </div>
+        )}
 
         <MainAmountField tx={tx} disabled={isReconciled} />
 

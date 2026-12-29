@@ -1,0 +1,193 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import fc from 'fast-check';
+import express from 'express';
+import type { AddressInfo } from 'net';
+import type { Server } from 'http';
+import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
+import { eq } from 'drizzle-orm';
+import { nanoid } from 'nanoid';
+import { db } from '../db/index.js';
+import { accounts, transactions } from '../db/schema.js';
+import { accountsRouter } from './accounts.js';
+import { transactionsRouter } from './transactions.js';
+
+let server: Server;
+let base: string;
+
+beforeAll(async () => {
+  migrate(db, { migrationsFolder: 'src/db/migrations' });
+  const app = express();
+  app.use(express.json());
+  app.use('/api/accounts', accountsRouter);
+  app.use('/api/transactions', transactionsRouter);
+  server = await new Promise<Server>((r) => {
+    const s = app.listen(0, '127.0.0.1', () => r(s));
+  });
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}/api`;
+});
+
+afterAll(() => server.close());
+
+async function req(method: string, path: string, body?: unknown) {
+  const res = await fetch(base + path, {
+    method,
+    headers: { 'Content-Type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  return { status: res.status, body: res.status === 204 ? null : await res.json() };
+}
+
+describe('POST /api/transactions/move', () => {
+  it('moves plain and split-parent transactions and skips reconciled, transfers, split parts, and same-account', async () => {
+    const { body: acctA } = await req('POST', '/accounts', {
+      name: 'Checking A',
+      type: 'checking',
+      startingBalance: 100_000,
+    });
+    const { body: acctB } = await req('POST', '/accounts', {
+      name: 'Checking B',
+      type: 'checking',
+      startingBalance: 50_000,
+    });
+    const { body: closedAcct } = await req('POST', '/accounts', {
+      name: 'Closed',
+      type: 'checking',
+      startingBalance: 0,
+    });
+    db.update(accounts).set({ closedAt: '2026-01-01' }).where(eq(accounts.id, closedAcct.id)).run();
+
+    const { body: plain } = await req('POST', '/transactions', {
+      accountId: acctA.id,
+      date: '2026-05-01',
+      amount: -2_500,
+      payeeName: 'Coffee',
+    });
+    const { body: splitParent } = await req('POST', '/transactions', {
+      accountId: acctA.id,
+      date: '2026-05-02',
+      amount: -5_000,
+      splits: [
+        { amount: -3_000, categoryId: null },
+        { amount: -2_000, categoryId: null },
+      ],
+    });
+    const { body: reconciledTx } = await req('POST', '/transactions', {
+      accountId: acctA.id,
+      date: '2026-05-03',
+      amount: -1_000,
+    });
+    db.update(transactions)
+      .set({ reconciled: 1 })
+      .where(eq(transactions.id, reconciledTx.id))
+      .run();
+
+    const { body: transferPair } = await req('POST', '/transactions/transfer', {
+      fromAccountId: acctA.id,
+      toAccountId: acctB.id,
+      date: '2026-05-04',
+      amount: 10_000,
+    });
+    const { body: alreadyInB } = await req('POST', '/transactions', {
+      accountId: acctB.id,
+      date: '2026-05-05',
+      amount: -500,
+    });
+
+    expect(
+      (await req('POST', '/transactions/move', { ids: [plain.id], targetAccountId: 'missing' }))
+        .status,
+    ).toBe(404);
+    expect(
+      (await req('POST', '/transactions/move', { ids: [plain.id], targetAccountId: closedAcct.id }))
+        .status,
+    ).toBe(400);
+
+    const res = await req('POST', '/transactions/move', {
+      ids: [
+        plain.id,
+        splitParent.id,
+        splitParent.children[0].id,
+        reconciledTx.id,
+        transferPair[0].id,
+        alreadyInB.id,
+        'missing-id',
+      ],
+      targetAccountId: acctB.id,
+    });
+    expect(res.status).toBe(200);
+    expect(res.body.moved).toEqual([
+      { id: plain.id, previousAccountId: acctA.id },
+      { id: splitParent.id, previousAccountId: acctA.id },
+    ]);
+    expect(res.body.skipped).toEqual([
+      { id: splitParent.children[0].id, reason: 'split_part' },
+      { id: reconciledTx.id, reason: 'reconciled' },
+      { id: transferPair[0].id, reason: 'transfer' },
+      { id: alreadyInB.id, reason: 'same_account' },
+      { id: 'missing-id', reason: 'not_found' },
+    ]);
+
+    const childrenAfter = db
+      .select()
+      .from(transactions)
+      .where(eq(transactions.parentTransactionId, splitParent.id))
+      .all();
+    expect(childrenAfter.every((c) => c.accountId === acctB.id)).toBe(true);
+  });
+
+  it('conserves total net worth across arbitrary moves (property-based)', async () => {
+    const { body: acct1 } = await req('POST', '/accounts', {
+      name: 'Prop 1',
+      type: 'checking',
+      startingBalance: 100_000,
+    });
+    const { body: acct2 } = await req('POST', '/accounts', {
+      name: 'Prop 2',
+      type: 'savings',
+      startingBalance: 200_000,
+    });
+
+    await fc.assert(
+      fc.asyncProperty(
+        fc.array(
+          fc.integer({ min: -10_000, max: 10_000 }).filter((a) => a !== 0),
+          {
+            minLength: 1,
+            maxLength: 8,
+          },
+        ),
+        async (amounts) => {
+          db.delete(transactions).run();
+          const ids: string[] = [];
+          for (const amount of amounts) {
+            const id = nanoid();
+            db.insert(transactions)
+              .values({ id, accountId: acct1.id, date: '2026-06-01', amount })
+              .run();
+            ids.push(id);
+          }
+
+          const beforeRes = await req('GET', '/accounts');
+          const sumBefore = (beforeRes.body as Array<{ id: string; balance: number }>)
+            .filter((a) => a.id === acct1.id || a.id === acct2.id)
+            .reduce((s, a) => s + a.balance, 0);
+
+          const moveRes = await req('POST', '/transactions/move', {
+            ids,
+            targetAccountId: acct2.id,
+          });
+          expect(moveRes.status).toBe(200);
+          expect(moveRes.body.moved).toHaveLength(amounts.length);
+
+          const afterRes = await req('GET', '/accounts');
+          const sumAfter = (afterRes.body as Array<{ id: string; balance: number }>)
+            .filter((a) => a.id === acct1.id || a.id === acct2.id)
+            .reduce((s, a) => s + a.balance, 0);
+
+          expect(sumAfter).toBe(sumBefore);
+        },
+      ),
+      { numRuns: 30 },
+    );
+  });
+});

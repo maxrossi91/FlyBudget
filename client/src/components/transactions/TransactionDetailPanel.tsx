@@ -99,6 +99,7 @@ export function TransactionDetailPanel({
   }, [tx.id, tx.payeeId, tx.payeeName]);
   useEffect(() => setShowCategoryPicker(false), [tx.id]);
   useEffect(() => markUnsaved('category', false), [tx.id, tx.categoryId, tx.transferTransactionId]);
+  useEffect(() => markUnsaved('account', false), [tx.id, tx.accountId]);
 
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {

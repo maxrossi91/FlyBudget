@@ -71,6 +71,7 @@ const updateSchema = createSchema
      * transaction in an account with another currency. Null goes back to the day's rate.
      */
     mainAmount: cents.nullable(),
+    allowClosed: z.boolean().optional(),
   })
   .partial();
 
@@ -90,6 +91,7 @@ const transferSchema = z
 const moveSchema = z.object({
   ids: z.array(id).min(1).max(10_000),
   targetAccountId: id,
+  allowClosed: z.boolean().optional(),
 });
 
 // Imported files are untrusted: validate dates and cap sizes
@@ -569,71 +571,7 @@ transactionsRouter.post('/move', (req, res) => {
 
   const targetAccount = db.select().from(accounts).where(eq(accounts.id, targetAccountId)).get();
   if (!targetAccount) return res.status(404).json({ error: 'Account not found' });
-  if (targetAccount.closedAt) {
-    return res.status(400).json({ error: 'Cannot move transactions to a closed account' });
-  }
-
-  type SkipReason = 'not_found' | 'reconciled' | 'transfer' | 'split_part' | 'same_account';
-  const moved: Array<{ id: string; previousAccountId: string }> = [];
-  const skipped: Array<{ id: string; reason: SkipReason }> = [];
-
-  db.transaction((tx) => {
-    const byId = new Map<string, typeof transactions.$inferSelect>();
-    for (let i = 0; i < uniqueIds.length; i += 500) {
-      const chunk = uniqueIds.slice(i, i + 500);
-      const found = tx.select().from(transactions).where(inArray(transactions.id, chunk)).all();
-      for (const row of found) byId.set(row.id, row);
-    }
-
-    for (const txId of uniqueIds) {
-      const row = byId.get(txId);
-      if (!row) {
-        skipped.push({ id: txId, reason: 'not_found' });
-      } else if (row.reconciled === 1) {
-        skipped.push({ id: txId, reason: 'reconciled' });
-      } else if (row.transferTransactionId) {
-        skipped.push({ id: txId, reason: 'transfer' });
-      } else if (row.parentTransactionId) {
-        skipped.push({ id: txId, reason: 'split_part' });
-      } else if (row.accountId === targetAccountId) {
-        skipped.push({ id: txId, reason: 'same_account' });
-      } else {
-        tx.update(transactions)
-          .set({ accountId: targetAccountId })
-          .where(eq(transactions.id, row.id))
-          .run();
-        if (row.isParent === 1) {
-          tx.update(transactions)
-            .set({ accountId: targetAccountId })
-            .where(eq(transactions.parentTransactionId, row.id))
-            .run();
-        }
-        moved.push({ id: row.id, previousAccountId: row.accountId });
-      }
-    }
-  });
-
-  if (moved.length) {
-    refreshMainAmounts(
-      moved.map((m) => m.id),
-      { keepManual: false },
-    );
-  }
-
-  res.json({ moved, skipped });
-});
-
-// POST /transactions/move — move one or more transactions (and split parts) to another account
-transactionsRouter.post('/move', (req, res) => {
-  const parsed = moveSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
-
-  const uniqueIds = [...new Set(parsed.data.ids)];
-  const { targetAccountId } = parsed.data;
-
-  const targetAccount = db.select().from(accounts).where(eq(accounts.id, targetAccountId)).get();
-  if (!targetAccount) return res.status(404).json({ error: 'Account not found' });
-  if (targetAccount.closedAt) {
+  if (targetAccount.closedAt && !parsed.data.allowClosed) {
     return res.status(400).json({ error: 'Cannot move transactions to a closed account' });
   }
 
@@ -700,7 +638,7 @@ transactionsRouter.put('/:id', (req, res) => {
     return res.status(403).json({ error: 'Cannot modify a reconciled transaction' });
 
   const data = parsed.data;
-  const changes = (key: keyof typeof data) =>
+  const changes = (key: keyof typeof data & keyof typeof existing) =>
     data[key] !== undefined && data[key] !== existing[key];
   if (
     existing.parentTransactionId &&
@@ -721,6 +659,12 @@ transactionsRouter.put('/:id', (req, res) => {
   if (data.accountId !== undefined && !ctx.currencies.has(data.accountId)) {
     return res.status(404).json({ error: 'Account not found' });
   }
+  if (changes('accountId') && !data.allowClosed) {
+    const targetAcct = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+    if (targetAcct?.closedAt) {
+      return res.status(400).json({ error: 'Cannot move transactions to a closed account' });
+    }
+  }
   if (
     data.mainAmount !== undefined &&
     (existing.parentTransactionId || !isForeign(ctx.currencies.get(accountId), ctx.budget))
@@ -733,15 +677,15 @@ transactionsRouter.put('/:id', (req, res) => {
   }
   const other = existing.transferTransactionId
     ? db
-        .select()
-        .from(transactions)
-        .where(eq(transactions.id, existing.transferTransactionId))
-        .get()
+      .select()
+      .from(transactions)
+      .where(eq(transactions.id, existing.transferTransactionId))
+      .get()
     : undefined;
   // A transfer between two currencies keeps each side's own amount: what left isn't what arrived
   const crossCurrency =
     !!other && accountCurrency(existing.accountId, ctx) !== accountCurrency(other.accountId, ctx);
-  const { mainAmount, ...fields } = data;
+  const { mainAmount, allowClosed: _allowClosed, ...fields } = data;
 
   db.transaction((tx) => {
     if (Object.keys(fields).length) {

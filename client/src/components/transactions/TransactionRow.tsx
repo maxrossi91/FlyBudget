@@ -124,7 +124,7 @@ export function TransactionRow({
           >
             <input
               type="checkbox"
-              aria-label={`Select ${payeeName}`}
+              aria-label={`Select ${payeeName} on ${tx.date}`}
               checked={checked}
               onChange={(e) => {
                 const shift = (e.nativeEvent as MouseEvent).shiftKey ?? false;

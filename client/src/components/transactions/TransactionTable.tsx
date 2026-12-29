@@ -251,6 +251,23 @@ export function TransactionTable({
     setMoveNotice(null);
   }, [params]);
 
+  useEffect(() => {
+    const visibleSet = new Set(transactions.map((t) => t.id));
+    setCheckedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visibleSet.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    if (detailId && !visibleSet.has(detailId)) {
+      setDetailId(null);
+    }
+  }, [transactions, detailId]);
+
   function handleToggleCheck(id: string, shiftKey: boolean) {
     const { next, anchor } = toggleSelection(checkedIds, orderedIds, id, shiftKey, anchorId);
     setCheckedIds(next);
@@ -366,6 +383,13 @@ export function TransactionTable({
                   size="sm"
                   variant="secondary"
                   disabled={!canSave || openAccounts.length === 0 || moveTxs.isPending}
+                  title={
+                    !canSave
+                      ? 'Unavailable while offline'
+                      : openAccounts.length === 0
+                        ? 'No other open accounts available'
+                        : undefined
+                  }
                   onClick={openMoveModal}
                 >
                   <ArrowRightLeft size={13} />

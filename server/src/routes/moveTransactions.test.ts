@@ -7,7 +7,8 @@ import { migrate } from 'drizzle-orm/better-sqlite3/migrator';
 import { eq } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { db } from '../db/index.js';
-import { accounts, transactions } from '../db/schema.js';
+import { accounts, budgetSettings, exchangeRates, transactions } from '../db/schema.js';
+import { ratesChanged } from '../services/mainAmountService.js';
 import { accountsRouter } from './accounts.js';
 import { transactionsRouter } from './transactions.js';
 
@@ -80,6 +81,7 @@ describe('POST /api/transactions/move', () => {
       .set({ reconciled: 1 })
       .where(eq(transactions.id, reconciledTx.id))
       .run();
+    ratesChanged();
 
     const { body: transferPair } = await req('POST', '/transactions/transfer', {
       fromAccountId: acctA.id,
@@ -164,6 +166,7 @@ describe('POST /api/transactions/move', () => {
             db.insert(transactions)
               .values({ id, accountId: acct1.id, date: '2026-06-01', amount })
               .run();
+            ratesChanged();
             ids.push(id);
           }
 
@@ -189,5 +192,167 @@ describe('POST /api/transactions/move', () => {
       ),
       { numRuns: 30 },
     );
+  });
+
+  it('validates empty/duplicate ids, handles >500 ids, and supports allowClosed for undo', async () => {
+    const { body: openAcct } = await req('POST', '/accounts', {
+      name: 'Open',
+      type: 'checking',
+      startingBalance: 0,
+    });
+    const { body: closedAcct } = await req('POST', '/accounts', {
+      name: 'Closed Undo',
+      type: 'checking',
+      startingBalance: 0,
+    });
+    db.update(accounts).set({ closedAt: '2026-01-01' }).where(eq(accounts.id, closedAcct.id)).run();
+
+    expect(
+      (await req('POST', '/transactions/move', { ids: [], targetAccountId: openAcct.id })).status,
+    ).toBe(400);
+
+    const manyIds: string[] = [];
+    for (let i = 0; i < 505; i++) {
+      const id = nanoid();
+      db.insert(transactions)
+        .values({ id, accountId: closedAcct.id, date: '2026-07-01', amount: -100 })
+        .run();
+      ratesChanged();
+      manyIds.push(id);
+    }
+
+    const moveOut = await req('POST', '/transactions/move', {
+      ids: [...manyIds, manyIds[0], manyIds[1]],
+      targetAccountId: openAcct.id,
+    });
+    expect(moveOut.status).toBe(200);
+    expect(moveOut.body.moved).toHaveLength(505);
+
+    expect(
+      (await req('POST', '/transactions/move', { ids: manyIds, targetAccountId: closedAcct.id }))
+        .status,
+    ).toBe(400);
+
+    const undoBack = await req('POST', '/transactions/move', {
+      ids: manyIds,
+      targetAccountId: closedAcct.id,
+      allowClosed: true,
+    });
+    expect(undoBack.status).toBe(200);
+    expect(undoBack.body.moved).toHaveLength(505);
+  });
+
+  it('recomputes mainAmount across currencies and clears it when moving to budget currency', async () => {
+    db.delete(budgetSettings).run();
+    db.insert(budgetSettings).values({ id: 'default', currency: 'USD' }).run();
+    db.insert(exchangeRates)
+      .values({
+        id: 'manual:2026-08-01:EUR:USD',
+        date: '2026-08-01',
+        base: 'EUR',
+        quote: 'USD',
+        rate: '1.2',
+        source: 'manual',
+      })
+      .onConflictDoNothing()
+      .run();
+    ratesChanged();
+
+    const { body: usdAcct } = await req('POST', '/accounts', {
+      name: 'USD Acct',
+      type: 'checking',
+      currency: 'USD',
+      startingBalance: 0,
+    });
+    const { body: eurAcct } = await req('POST', '/accounts', {
+      name: 'EUR Acct',
+      type: 'checking',
+      currency: 'EUR',
+      startingBalance: 0,
+    });
+
+    const { body: tx } = await req('POST', '/transactions', {
+      accountId: usdAcct.id,
+      date: '2026-08-01',
+      amount: -10_000,
+    });
+
+    const toEur = await req('POST', '/transactions/move', {
+      ids: [tx.id],
+      targetAccountId: eurAcct.id,
+    });
+    expect(toEur.status).toBe(200);
+    const inEur = db.select().from(transactions).where(eq(transactions.id, tx.id)).get()!;
+    expect(inEur.mainAmount).toBe(-12_000);
+    expect(inEur.mainAmountSource).toBe('rate');
+
+    const backToUsd = await req('POST', '/transactions/move', {
+      ids: [tx.id],
+      targetAccountId: usdAcct.id,
+    });
+    expect(backToUsd.status).toBe(200);
+    const inUsd = db.select().from(transactions).where(eq(transactions.id, tx.id)).get()!;
+    expect(inUsd.mainAmount).toBeNull();
+    expect(inUsd.mainAmountSource).toBeNull();
+  });
+
+  it('validates accountId changes on PUT /api/transactions/:id', async () => {
+    const { body: a1 } = await req('POST', '/accounts', {
+      name: 'Put A1',
+      type: 'checking',
+      startingBalance: 0,
+    });
+    const { body: a2 } = await req('POST', '/accounts', {
+      name: 'Put A2',
+      type: 'checking',
+      startingBalance: 0,
+    });
+    const { body: closed } = await req('POST', '/accounts', {
+      name: 'Put Closed',
+      type: 'checking',
+      startingBalance: 0,
+    });
+    db.update(accounts).set({ closedAt: '2026-01-01' }).where(eq(accounts.id, closed.id)).run();
+
+    const { body: split } = await req('POST', '/transactions', {
+      accountId: a1.id,
+      date: '2026-09-01',
+      amount: -4_000,
+      splits: [
+        { amount: -2_500, categoryId: null },
+        { amount: -1_500, categoryId: null },
+      ],
+    });
+    const { body: pair } = await req('POST', '/transactions/transfer', {
+      fromAccountId: a1.id,
+      toAccountId: a2.id,
+      date: '2026-09-02',
+      amount: 1_000,
+    });
+
+    expect((await req('PUT', `/transactions/${split.id}`, { accountId: closed.id })).status).toBe(
+      400,
+    );
+    expect(
+      (await req('PUT', `/transactions/${split.children[0].id}`, { accountId: a2.id })).status,
+    ).toBe(400);
+    expect((await req('PUT', `/transactions/${pair[0].id}`, { accountId: a2.id })).status).toBe(
+      400,
+    );
+
+    const ok = await req('PUT', `/transactions/${split.id}`, { accountId: a2.id });
+    expect(ok.status).toBe(200);
+    const childrenAfter = db
+      .select()
+      .from(transactions)
+      .where(eq(transactions.parentTransactionId, split.id))
+      .all();
+    expect(childrenAfter.every((c) => c.accountId === a2.id)).toBe(true);
+
+    const allowClosed = await req('PUT', `/transactions/${split.id}`, {
+      accountId: closed.id,
+      allowClosed: true,
+    });
+    expect(allowClosed.status).toBe(200);
   });
 });

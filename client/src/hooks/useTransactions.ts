@@ -66,6 +66,8 @@ export function useUpdateTransaction() {
     onSuccess: (_, { id, data }, ctx) => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['budget'] });
+      qc.invalidateQueries({ queryKey: ['reports'] });
       if (!ctx?.old) return;
       const snapshot = ctx.old;
       useUndoStore.getState().push({
@@ -79,14 +81,19 @@ export function useUpdateTransaction() {
             payeeName: snapshot.payeeName,
             categoryId: snapshot.categoryId,
             notes: snapshot.notes,
+            ...(data.accountId !== undefined ? { allowClosed: true } : {}),
           });
           qc.invalidateQueries({ queryKey: ['transactions'] });
           qc.invalidateQueries({ queryKey: ['accounts'] });
+          qc.invalidateQueries({ queryKey: ['budget'] });
+          qc.invalidateQueries({ queryKey: ['reports'] });
         },
         redo: async () => {
           await txApi.updateTransaction(id, data);
           qc.invalidateQueries({ queryKey: ['transactions'] });
           qc.invalidateQueries({ queryKey: ['accounts'] });
+          qc.invalidateQueries({ queryKey: ['budget'] });
+          qc.invalidateQueries({ queryKey: ['reports'] });
         },
       });
     },
@@ -202,7 +209,7 @@ export function useMoveTransactions() {
         description: `Move ${movedIds.length} transaction${movedIds.length === 1 ? '' : 's'}`,
         undo: async () => {
           for (const [prevAccountId, ids] of byPrevAccount) {
-            await txApi.moveTransactions(ids, prevAccountId);
+            await txApi.moveTransactions(ids, prevAccountId, true);
           }
           refresh();
         },

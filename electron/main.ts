@@ -11,17 +11,22 @@ import path from 'path';
 
 const IS_DEV = process.env.ELECTRON_DEV === 'true';
 
+function isValidPort(port: number): boolean {
+  // Reject port 80 because HTTP clients normalize Host to omit :80, which desktop hostGuard rejects.
+  return Number.isInteger(port) && port > 0 && port < 65536 && port !== 80;
+}
+
 function resolvePort(): number {
   if (process.env.EXPRESS_PORT) {
     const envPort = Number(process.env.EXPRESS_PORT);
-    if (Number.isInteger(envPort) && envPort > 0 && envPort < 65536) return envPort;
+    if (isValidPort(envPort)) return envPort;
   }
   try {
     // Packaged: electron/dist/main.js -> ../../package.json; dev: electron/main.ts -> ../package.json
     const rel = IS_DEV ? '../package.json' : '../../package.json';
     const pkg = require(path.join(__dirname, rel)) as { flybudgetPort?: unknown };
     const pkgPort = Number(pkg.flybudgetPort);
-    if (Number.isInteger(pkgPort) && pkgPort > 0 && pkgPort < 65536) return pkgPort;
+    if (isValidPort(pkgPort)) return pkgPort;
   } catch {
     /* fallback to default */
   }

@@ -687,10 +687,10 @@ transactionsRouter.put('/:id', (req, res) => {
   }
   const other = existing.transferTransactionId
     ? db
-      .select()
-      .from(transactions)
-      .where(eq(transactions.id, existing.transferTransactionId))
-      .get()
+        .select()
+        .from(transactions)
+        .where(eq(transactions.id, existing.transferTransactionId))
+        .get()
     : undefined;
   // A transfer between two currencies keeps each side's own amount: what left isn't what arrived
   const crossCurrency =

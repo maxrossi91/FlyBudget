@@ -237,6 +237,7 @@ export function TransactionTable({
   const [moveOpen, setMoveOpen] = useState(false);
   const [targetAccountId, setTargetAccountId] = useState('');
   const [moveNotice, setMoveNotice] = useState<string | null>(null);
+  const [moveError, setMoveError] = useState<string | null>(null);
   const moveTxs = useMoveTransactions();
   const canSave = useCanSave();
 
@@ -276,6 +277,7 @@ export function TransactionTable({
 
   function openMoveModal() {
     setTargetAccountId(openAccounts[0]?.id ?? '');
+    setMoveError(null);
     setMoveOpen(true);
   }
 
@@ -283,6 +285,7 @@ export function TransactionTable({
     e.preventDefault();
     if (!targetAccountId || checkedIds.size === 0) return;
     setMoveNotice(null);
+    setMoveError(null);
     try {
       const res = await moveTxs.mutateAsync({
         ids: [...checkedIds],
@@ -291,15 +294,19 @@ export function TransactionTable({
       setMoveOpen(false);
       setCheckedIds(new Set());
       setAnchorId(null);
-      if (res.skipped.length > 0) {
+      if (res.moved.length === 0 && res.skipped.length > 0) {
         setMoveNotice(
-          `Moved ${res.moved.length} transaction${res.moved.length === 1 ? '' : 's'}; skipped ${res.skipped.length} (reconciled, transfer, or same account).`,
+          `No transactions moved; skipped ${res.skipped.length} (reconciled, transfer, split part, or already in account).`,
+        );
+      } else if (res.skipped.length > 0) {
+        setMoveNotice(
+          `Moved ${res.moved.length} transaction${res.moved.length === 1 ? '' : 's'}; skipped ${res.skipped.length}.`,
         );
       } else {
         setMoveNotice(`Moved ${res.moved.length} transaction${res.moved.length === 1 ? '' : 's'}.`);
       }
     } catch (err) {
-      setMoveNotice(err instanceof Error ? err.message : 'Failed to move transactions.');
+      setMoveError(err instanceof Error ? err.message : 'Failed to move transactions.');
     }
   }
   const hiddenRows = transactions.length - visibleGroups.reduce((sum, g) => sum + g.txs.length, 0);
@@ -678,6 +685,7 @@ export function TransactionTable({
           <p className="text-xs text-text-tertiary">
             Reconciled transactions and transfers will be skipped automatically.
           </p>
+          {moveError && <p className="text-xs text-negative">{moveError}</p>}
           <div className="flex justify-end gap-2">
             <Button type="button" variant="secondary" onClick={() => setMoveOpen(false)}>
               Cancel

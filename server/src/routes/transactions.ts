@@ -88,12 +88,6 @@ const transferSchema = z
   })
   .refine((t) => t.fromAccountId !== t.toAccountId, 'Choose two different accounts');
 
-const moveSchema = z.object({
-  ids: z.array(id).min(1).max(10_000),
-  targetAccountId: id,
-  allowClosed: z.boolean().optional(),
-});
-
 // Imported files are untrusted: validate dates and cap sizes
 const importRowSchema = z.object({
   date: isoDate,
@@ -561,70 +555,6 @@ transactionsRouter.post('/import/confirm', (req, res) => {
   res.json({ imported, skipped: rows.length - imported });
 });
 
-// POST /transactions/move — move one or more transactions (and split parts) to another account
-transactionsRouter.post('/move', (req, res) => {
-  const parsed = moveSchema.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
-
-  const uniqueIds = [...new Set(parsed.data.ids)];
-  const { targetAccountId } = parsed.data;
-
-  const targetAccount = db.select().from(accounts).where(eq(accounts.id, targetAccountId)).get();
-  if (!targetAccount) return res.status(404).json({ error: 'Account not found' });
-  if (targetAccount.closedAt && !parsed.data.allowClosed) {
-    return res.status(400).json({ error: 'Cannot move transactions to a closed account' });
-  }
-
-  type SkipReason = 'not_found' | 'reconciled' | 'transfer' | 'split_part' | 'same_account';
-  const moved: Array<{ id: string; previousAccountId: string }> = [];
-  const skipped: Array<{ id: string; reason: SkipReason }> = [];
-
-  db.transaction((tx) => {
-    const byId = new Map<string, typeof transactions.$inferSelect>();
-    for (let i = 0; i < uniqueIds.length; i += 500) {
-      const chunk = uniqueIds.slice(i, i + 500);
-      const found = tx.select().from(transactions).where(inArray(transactions.id, chunk)).all();
-      for (const row of found) byId.set(row.id, row);
-    }
-
-    for (const txId of uniqueIds) {
-      const row = byId.get(txId);
-      if (!row) {
-        skipped.push({ id: txId, reason: 'not_found' });
-      } else if (row.reconciled === 1) {
-        skipped.push({ id: txId, reason: 'reconciled' });
-      } else if (row.transferTransactionId) {
-        skipped.push({ id: txId, reason: 'transfer' });
-      } else if (row.parentTransactionId) {
-        skipped.push({ id: txId, reason: 'split_part' });
-      } else if (row.accountId === targetAccountId) {
-        skipped.push({ id: txId, reason: 'same_account' });
-      } else {
-        tx.update(transactions)
-          .set({ accountId: targetAccountId })
-          .where(eq(transactions.id, row.id))
-          .run();
-        if (row.isParent === 1) {
-          tx.update(transactions)
-            .set({ accountId: targetAccountId })
-            .where(eq(transactions.parentTransactionId, row.id))
-            .run();
-        }
-        moved.push({ id: row.id, previousAccountId: row.accountId });
-      }
-    }
-  });
-
-  if (moved.length) {
-    refreshMainAmounts(
-      moved.map((m) => m.id),
-      { keepManual: false },
-    );
-  }
-
-  res.json({ moved, skipped });
-});
-
 // PUT /transactions/:id
 // A split's parts and a transfer's other side are separate rows: keep them in step with
 // the row being edited, so budgets and both accounts agree on dates and amounts.
@@ -677,10 +607,10 @@ transactionsRouter.put('/:id', (req, res) => {
   }
   const other = existing.transferTransactionId
     ? db
-      .select()
-      .from(transactions)
-      .where(eq(transactions.id, existing.transferTransactionId))
-      .get()
+        .select()
+        .from(transactions)
+        .where(eq(transactions.id, existing.transferTransactionId))
+        .get()
     : undefined;
   // A transfer between two currencies keeps each side's own amount: what left isn't what arrived
   const crossCurrency =

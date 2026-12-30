@@ -184,44 +184,6 @@ export function useReconcileAccount() {
   });
 }
 
-export function useMoveTransactions() {
-  const qc = useQueryClient();
-  const refresh = () => {
-    qc.invalidateQueries({ queryKey: ['transactions'] });
-    qc.invalidateQueries({ queryKey: ['accounts'] });
-    qc.invalidateQueries({ queryKey: ['budget'] });
-    qc.invalidateQueries({ queryKey: ['reports'] });
-  };
-  return useMutation({
-    mutationFn: ({ ids, targetAccountId }: { ids: string[]; targetAccountId: string }) =>
-      txApi.moveTransactions(ids, targetAccountId),
-    onSuccess: (res, { targetAccountId }) => {
-      refresh();
-      if (!res.moved.length) return;
-      const byPrevAccount = new Map<string, string[]>();
-      for (const m of res.moved) {
-        const list = byPrevAccount.get(m.previousAccountId) ?? [];
-        list.push(m.id);
-        byPrevAccount.set(m.previousAccountId, list);
-      }
-      const movedIds = res.moved.map((m) => m.id);
-      useUndoStore.getState().push({
-        description: `Move ${movedIds.length} transaction${movedIds.length === 1 ? '' : 's'}`,
-        undo: async () => {
-          for (const [prevAccountId, ids] of byPrevAccount) {
-            await txApi.moveTransactions(ids, prevAccountId, true);
-          }
-          refresh();
-        },
-        redo: async () => {
-          await txApi.moveTransactions(movedIds, targetAccountId);
-          refresh();
-        },
-      });
-    },
-  });
-}
-
 export function useCreateTransfer() {
   const qc = useQueryClient();
   return useMutation({

@@ -64,8 +64,15 @@ export function useUpdateTransaction() {
       return { old: findTxInCache(qc, id) };
     },
     onSuccess: (_, { id, data }, ctx) => {
-      qc.invalidateQueries({ queryKey: ['transactions'] });
-      qc.invalidateQueries({ queryKey: ['accounts'] });
+      const invalidate = () => {
+        qc.invalidateQueries({ queryKey: ['transactions'] });
+        qc.invalidateQueries({ queryKey: ['accounts'] });
+        qc.invalidateQueries({ queryKey: ['budget'] });
+        qc.invalidateQueries({ queryKey: ['budget-summary'] });
+        qc.invalidateQueries({ queryKey: ['category-history'] });
+        qc.invalidateQueries({ queryKey: ['reports'] });
+      };
+      invalidate();
       if (!ctx?.old) return;
       const snapshot = ctx.old;
       useUndoStore.getState().push({
@@ -79,14 +86,16 @@ export function useUpdateTransaction() {
             payeeName: snapshot.payeeName,
             categoryId: snapshot.categoryId,
             notes: snapshot.notes,
+            ...(snapshot.mainAmountSource === 'manual' && snapshot.mainAmount !== null
+              ? { mainAmount: snapshot.mainAmount }
+              : {}),
+            ...(data.accountId !== undefined ? { allowClosed: true } : {}),
           });
-          qc.invalidateQueries({ queryKey: ['transactions'] });
-          qc.invalidateQueries({ queryKey: ['accounts'] });
+          invalidate();
         },
         redo: async () => {
           await txApi.updateTransaction(id, data);
-          qc.invalidateQueries({ queryKey: ['transactions'] });
-          qc.invalidateQueries({ queryKey: ['accounts'] });
+          invalidate();
         },
       });
     },

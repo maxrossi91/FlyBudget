@@ -28,7 +28,7 @@ import type {
   RuleInput,
 } from '../../types';
 
-type EditedField = 'date' | 'payee' | 'notes' | 'category';
+type EditedField = 'date' | 'payee' | 'notes' | 'category' | 'account';
 
 interface Props {
   transaction: Transaction;
@@ -82,6 +82,7 @@ export function TransactionDetailPanel({
     currentTxId.current = tx.id;
   }, [tx.id]);
   const latestSave = useRef<Partial<Record<EditedField, symbol>>>({});
+  const accountFailedRef = useRef(false);
 
   // Each field follows the server only when its own value changes (undo, a sync), so the
   // refetch after saving one field never wipes another the user is still typing in
@@ -99,6 +100,13 @@ export function TransactionDetailPanel({
   }, [tx.id, tx.payeeId, tx.payeeName]);
   useEffect(() => setShowCategoryPicker(false), [tx.id]);
   useEffect(() => markUnsaved('category', false), [tx.id, tx.categoryId, tx.transferTransactionId]);
+  useEffect(() => {
+    accountFailedRef.current = false;
+    markUnsaved('account', false);
+  }, [tx.id]);
+  useEffect(() => {
+    if (!accountFailedRef.current) markUnsaved('account', false);
+  }, [tx.accountId]);
 
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
@@ -148,9 +156,12 @@ export function TransactionDetailPanel({
     const attempt = Symbol(field);
     const txId = tx.id;
     latestSave.current[field] = attempt;
+    if (field === 'account') accountFailedRef.current = false;
     const settle = (failed: boolean) => {
-      if (currentTxId.current === txId && latestSave.current[field] === attempt)
+      if (currentTxId.current === txId && latestSave.current[field] === attempt) {
+        if (field === 'account') accountFailedRef.current = failed;
         markUnsaved(field, failed);
+      }
     };
     save.then(
       () => settle(false),
@@ -231,8 +242,8 @@ export function TransactionDetailPanel({
       </div>
 
       <div className="flex-1 overflow-y-auto px-5 py-5 space-y-5">
-        <div className="flex items-start justify-between">
-          <div className="flex items-center gap-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
             <PayeeIcon
               name={payeeName}
               logo={payee?.logo}
@@ -242,18 +253,62 @@ export function TransactionDetailPanel({
                 payee ? (logo) => updatePayee.mutate({ id: payee.id, logo }) : undefined
               }
             />
-            <div>
-              <div className="text-base font-semibold text-text">{payeeName}</div>
-              {accountName && (
-                <div className="flex items-center gap-1.5 mt-0.5">
-                  <AccountIcon name={accountName} type={accountType} logo={accountLogo} size="xs" />
-                  <span className="text-xs text-text-tertiary">{accountName}</span>
+            <div className="min-w-0">
+              <div className="text-base font-semibold text-text truncate">{payeeName}</div>
+              {!isTransfer && !tx.parentTransactionId ? (
+                <div className="mt-0.5">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    <AccountIcon
+                      name={accountName}
+                      type={accountType}
+                      logo={accountLogo}
+                      size="xs"
+                    />
+                    <select
+                      aria-label="Account"
+                      value={tx.accountId}
+                      disabled={
+                        isReconciled || !canSave || !!tx.children?.some((c) => c.reconciled === 1)
+                      }
+                      onChange={(e) => {
+                        const nextAccountId = e.target.value;
+                        if (nextAccountId && nextAccountId !== tx.accountId) {
+                          saveField('account', { accountId: nextAccountId });
+                        }
+                      }}
+                      className="text-xs text-text-tertiary bg-transparent rounded px-1 -ml-1 py-0.5 max-md:min-h-11 max-w-full truncate cursor-pointer hover:bg-hover hover:text-text focus:outline-none focus:ring-1 focus:ring-brand-600 disabled:opacity-60 disabled:cursor-not-allowed"
+                    >
+                      {!accounts.some((a) => a.id === tx.accountId) && (
+                        <option value={tx.accountId}>{accountName || 'Closed account'}</option>
+                      )}
+                      {accounts
+                        .filter((a) => !a.closedAt || a.id === tx.accountId)
+                        .map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                  {unsaved.account && <NotSaved retry="Select an account again to retry." />}
                 </div>
+              ) : (
+                accountName && (
+                  <div className="flex items-center gap-1.5 mt-0.5">
+                    <AccountIcon
+                      name={accountName}
+                      type={accountType}
+                      logo={accountLogo}
+                      size="xs"
+                    />
+                    <span className="text-xs text-text-tertiary">{accountName}</span>
+                  </div>
+                )
               )}
             </div>
           </div>
           <span
-            className={`text-lg font-semibold tabular-nums ${tx.amount > 0 ? 'text-positive' : 'text-text'}`}
+            className={`text-lg font-semibold tabular-nums shrink-0 ${tx.amount > 0 ? 'text-positive' : 'text-text'}`}
           >
             {formatMoney(Math.abs(tx.amount), currency)}
           </span>

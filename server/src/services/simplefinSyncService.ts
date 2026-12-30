@@ -6,7 +6,7 @@ import {
   accounts,
 } from '../db/schema.js';
 import { logError } from '../utils/log.js';
-import { eq, and } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import {
   fetchAccounts,
   simpleFinAmountToCents,
@@ -71,12 +71,7 @@ export async function syncSimplefinConnection(connectionId: string): Promise<Sim
         const existing = db
           .select({ id: transactions.id })
           .from(transactions)
-          .where(
-            and(
-              eq(transactions.accountId, mapping.accountId),
-              eq(transactions.importedId, importedId),
-            ),
-          )
+          .where(eq(transactions.importedId, importedId))
           .get();
         if (existing) continue;
 

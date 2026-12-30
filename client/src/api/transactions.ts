@@ -75,7 +75,7 @@ export const createTransaction = (data: CreateTransactionData) =>
 export const updateTransaction = (
   id: string,
   // mainAmount: what it's worth in the budget's currency, typed in (null = the day's rate)
-  data: Partial<CreateTransactionData> & { mainAmount?: number | null },
+  data: Partial<CreateTransactionData> & { mainAmount?: number | null; allowClosed?: boolean },
 ) => apiFetch<Transaction>(`/transactions/${id}`, { method: 'PUT', body: JSON.stringify(data) });
 
 /** Split an existing transaction, change its parts, or with no parts make it whole again */

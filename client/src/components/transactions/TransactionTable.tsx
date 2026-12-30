@@ -147,6 +147,12 @@ export function TransactionTable({
     [detailId, transactions],
   );
 
+  useEffect(() => {
+    if (detailId && !transactions.some((tx) => tx.id === detailId)) {
+      setDetailId(null);
+    }
+  }, [detailId, transactions]);
+
   const [panelMounted, setPanelMounted] = useState(false);
   const [panelVisible, setPanelVisible] = useState(false);
   const panelTxRef = useRef<typeof selectedTx>(null);

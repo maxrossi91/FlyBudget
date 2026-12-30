@@ -71,6 +71,7 @@ const updateSchema = createSchema
      * transaction in an account with another currency. Null goes back to the day's rate.
      */
     mainAmount: cents.nullable(),
+    allowClosed: z.boolean().optional(),
   })
   .partial();
 
@@ -567,7 +568,7 @@ transactionsRouter.put('/:id', (req, res) => {
     return res.status(403).json({ error: 'Cannot modify a reconciled transaction' });
 
   const data = parsed.data;
-  const changes = (key: keyof typeof data) =>
+  const changes = (key: keyof typeof data & keyof typeof existing) =>
     data[key] !== undefined && data[key] !== existing[key];
   if (
     existing.parentTransactionId &&
@@ -580,6 +581,16 @@ transactionsRouter.put('/:id', (req, res) => {
   if (existing.isParent === 1 && (changes('amount') || data.categoryId)) {
     return res.status(400).json({ error: 'Edit the parts of a split transaction instead' });
   }
+  if (existing.isParent === 1 && changes('accountId')) {
+    const reconciledPart = db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(and(eq(transactions.parentTransactionId, existing.id), eq(transactions.reconciled, 1)))
+      .get();
+    if (reconciledPart) {
+      return res.status(403).json({ error: 'Cannot move a split with reconciled parts' });
+    }
+  }
   if (existing.transferTransactionId && (changes('accountId') || data.categoryId)) {
     return res.status(400).json({ error: 'Transfers have no category and stay in their accounts' });
   }
@@ -587,6 +598,12 @@ transactionsRouter.put('/:id', (req, res) => {
   const accountId = data.accountId ?? existing.accountId;
   if (data.accountId !== undefined && !ctx.currencies.has(data.accountId)) {
     return res.status(404).json({ error: 'Account not found' });
+  }
+  if (changes('accountId') && !data.allowClosed) {
+    const targetAcct = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+    if (targetAcct?.closedAt) {
+      return res.status(400).json({ error: 'Cannot move transactions to a closed account' });
+    }
   }
   if (
     data.mainAmount !== undefined &&
@@ -608,7 +625,7 @@ transactionsRouter.put('/:id', (req, res) => {
   // A transfer between two currencies keeps each side's own amount: what left isn't what arrived
   const crossCurrency =
     !!other && accountCurrency(existing.accountId, ctx) !== accountCurrency(other.accountId, ctx);
-  const { mainAmount, ...fields } = data;
+  const { mainAmount, allowClosed: _allowClosed, ...fields } = data;
 
   db.transaction((tx) => {
     if (Object.keys(fields).length) {

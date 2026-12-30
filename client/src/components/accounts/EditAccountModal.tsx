@@ -13,6 +13,7 @@ import { fileToSquareDataUrl } from '../../utils/imageResize';
 import { usePreferencesStore } from '../../store/preferencesStore';
 import { CurrencySelect } from '../currency/CurrencySelect';
 import { useBudgetCurrency, useCurrencySettings } from '../../hooks/useCurrency';
+import { ApiError } from '../../api/client';
 
 interface Props {
   account: Account | null;
@@ -28,6 +29,8 @@ export function EditAccountModal({ account, onClose }: Props) {
   const budgetCurrency = useBudgetCurrency();
   const { data: currencySettings } = useCurrencySettings();
   const [confirmClose, setConfirmClose] = useState(false);
+  const [unlinkConfirmMessage, setUnlinkConfirmMessage] = useState<string | null>(null);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const canSave = useCanSave();
   const [logo, setLogo] = useState<string | null>(null);
   const [logoError, setLogoError] = useState<string | null>(null);
@@ -47,23 +50,50 @@ export function EditAccountModal({ account, onClose }: Props) {
     setCurrency(account.currency);
     setLogo(account.logo ?? null);
     setLogoError(null);
+    setUnlinkConfirmMessage(null);
+    setSubmitError(null);
   });
+
+  function buildPayload(confirmUnlinkTrades?: boolean) {
+    if (!account) return null;
+    return {
+      name: name.trim(),
+      type,
+      startingBalance,
+      isOffBudget: isOffBudget ? 1 : 0,
+      ...(logo !== (account.logo ?? null) ? { logo } : {}),
+      ...(currency !== account.currency ? { currency } : {}),
+      ...(confirmUnlinkTrades ? { confirmUnlinkTrades: true } : {}),
+    };
+  }
+
+  async function saveAccount(confirmUnlinkTrades?: boolean) {
+    const payload = buildPayload(confirmUnlinkTrades);
+    if (!account || !payload || !name.trim()) return;
+    setSubmitError(null);
+    try {
+      await updateAccount.mutateAsync({ id: account.id, data: payload });
+      setUnlinkConfirmMessage(null);
+      onClose();
+    } catch (err) {
+      if (
+        !confirmUnlinkTrades &&
+        err instanceof ApiError &&
+        err.status === 409 &&
+        err.code === 'ACCOUNT_HAS_TRADES'
+      ) {
+        setUnlinkConfirmMessage(
+          `${err.message} The cash transactions will remain and count toward income and expenses. Do you really want to change the account type?`,
+        );
+        return;
+      }
+      setSubmitError(err instanceof Error ? err.message : 'Could not update account.');
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
-    if (!account || !name.trim()) return;
-    await updateAccount.mutateAsync({
-      id: account.id,
-      data: {
-        name: name.trim(),
-        type,
-        startingBalance,
-        isOffBudget: isOffBudget ? 1 : 0,
-        ...(logo !== (account.logo ?? null) ? { logo } : {}),
-        ...(currency !== account.currency ? { currency } : {}),
-      },
-    });
-    onClose();
+    await saveAccount();
   }
 
   async function handleLogoFile(e: React.ChangeEvent<HTMLInputElement>) {
@@ -201,6 +231,7 @@ export function EditAccountModal({ account, onClose }: Props) {
             </span>
           </label>
 
+          {submitError && <p className="text-xs text-negative">{submitError}</p>}
           <SavingPausedHint className="text-right" />
           <div className="flex items-center justify-between pt-2 border-t border-border-light">
             <button
@@ -237,6 +268,16 @@ export function EditAccountModal({ account, onClose }: Props) {
         title="Close Account"
         message={`Are you sure you want to close "${account?.name}"? It will be hidden from your accounts list.`}
         confirmLabel="Close Account"
+        danger
+      />
+
+      <ConfirmModal
+        isOpen={!!unlinkConfirmMessage}
+        onClose={() => setUnlinkConfirmMessage(null)}
+        onConfirm={() => saveAccount(true)}
+        title="Change Account Type?"
+        message={unlinkConfirmMessage ?? ''}
+        confirmLabel="Change Type"
         danger
       />
     </>

@@ -82,8 +82,8 @@ export default function AccountTransactionsPage() {
             <Button variant="secondary" size="sm" onClick={() => setEditOpen(true)}>
               <Pencil size={13} /> Edit
             </Button>
-            {/* Investments, property and loans are usually tracked by value, not transactions */}
-            {!typeInfo.onBudget && (
+            {/* Property and loans are usually tracked by value, not transactions */}
+            {!typeInfo.onBudget && !isInvestment && (
               <Button variant="secondary" size="sm" onClick={() => setUpdateValueOpen(true)}>
                 <RefreshCw size={13} /> {typeInfo.liability ? 'Update balance' : 'Update value'}
               </Button>

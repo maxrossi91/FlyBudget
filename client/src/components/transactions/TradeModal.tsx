@@ -172,7 +172,7 @@ export function TradeModal({ isOpen, onClose, accountId, holdings = [], transact
       setPrice(held.latestPrice);
     }
     try {
-      const latest = await getLatestTickerPrice(item.symbol);
+      const latest = await getLatestTickerPrice(item.symbol, accountId);
       if (latest && latest.price > 0) {
         setPrice(latest.price);
       }

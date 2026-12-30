@@ -23,6 +23,7 @@ export const updateAccount = (
     logo: string | null;
     closedAt: null;
     currency: string | null;
+    confirmUnlinkTrades: boolean;
   }>,
 ) => apiFetch<Account>(`/accounts/${id}`, { method: 'PUT', body: JSON.stringify(data) });
 

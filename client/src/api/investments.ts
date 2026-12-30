@@ -30,9 +30,15 @@ export const refreshInvestmentPrices = (symbol?: string) =>
 export const searchTickers = (query: string) =>
   apiFetch<TickerSearchResult[]>(`/investments/tickers/search?q=${encodeURIComponent(query)}`);
 
-export const getLatestTickerPrice = (symbol: string) =>
-  apiFetch<{ symbol: string; price: number; date: string; source: string } | null>(
-    `/investments/prices/${encodeURIComponent(symbol)}/latest`,
+export const getLatestTickerPrice = (symbol: string, accountId?: string) =>
+  apiFetch<{
+    symbol: string;
+    price: number;
+    date: string;
+    source: string;
+    currency?: string;
+  } | null>(
+    `/investments/prices/${encodeURIComponent(symbol)}/latest${accountId ? `?accountId=${encodeURIComponent(accountId)}` : ''}`,
   );
 
 export const setManualTickerPrice = (data: {

@@ -71,12 +71,7 @@ export async function syncSimplefinConnection(connectionId: string): Promise<Sim
         const existing = db
           .select({ id: transactions.id })
           .from(transactions)
-          .where(
-            and(
-              eq(transactions.accountId, mapping.accountId),
-              eq(transactions.importedId, importedId),
-            ),
-          )
+          .where(eq(transactions.importedId, importedId))
           .get();
         if (existing) continue;
 

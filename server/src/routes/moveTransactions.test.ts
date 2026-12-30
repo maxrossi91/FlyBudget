@@ -95,6 +95,12 @@ describe('PUT /api/transactions/:id (move account)', () => {
       allowClosed: true,
     });
     expect(allowClosed.status).toBe(200);
+
+    db.update(transactions)
+      .set({ reconciled: 1 })
+      .where(eq(transactions.id, split.children[0].id))
+      .run();
+    expect((await req('PUT', `/transactions/${split.id}`, { accountId: a1.id })).status).toBe(403);
   });
 
   it('recomputes mainAmount across currencies and clears it when moving to budget currency', async () => {

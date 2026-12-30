@@ -581,6 +581,16 @@ transactionsRouter.put('/:id', (req, res) => {
   if (existing.isParent === 1 && (changes('amount') || data.categoryId)) {
     return res.status(400).json({ error: 'Edit the parts of a split transaction instead' });
   }
+  if (existing.isParent === 1 && changes('accountId')) {
+    const reconciledPart = db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(and(eq(transactions.parentTransactionId, existing.id), eq(transactions.reconciled, 1)))
+      .get();
+    if (reconciledPart) {
+      return res.status(403).json({ error: 'Cannot move a split with reconciled parts' });
+    }
+  }
   if (existing.transferTransactionId && (changes('accountId') || data.categoryId)) {
     return res.status(400).json({ error: 'Transfers have no category and stay in their accounts' });
   }

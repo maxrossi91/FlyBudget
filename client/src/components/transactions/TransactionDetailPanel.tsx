@@ -82,6 +82,7 @@ export function TransactionDetailPanel({
     currentTxId.current = tx.id;
   }, [tx.id]);
   const latestSave = useRef<Partial<Record<EditedField, symbol>>>({});
+  const accountFailedRef = useRef(false);
 
   // Each field follows the server only when its own value changes (undo, a sync), so the
   // refetch after saving one field never wipes another the user is still typing in
@@ -99,7 +100,13 @@ export function TransactionDetailPanel({
   }, [tx.id, tx.payeeId, tx.payeeName]);
   useEffect(() => setShowCategoryPicker(false), [tx.id]);
   useEffect(() => markUnsaved('category', false), [tx.id, tx.categoryId, tx.transferTransactionId]);
-  useEffect(() => markUnsaved('account', false), [tx.id, tx.accountId]);
+  useEffect(() => {
+    accountFailedRef.current = false;
+    markUnsaved('account', false);
+  }, [tx.id]);
+  useEffect(() => {
+    if (!accountFailedRef.current) markUnsaved('account', false);
+  }, [tx.accountId]);
 
   useEffect(() => {
     function handleKey(e: KeyboardEvent) {
@@ -149,9 +156,12 @@ export function TransactionDetailPanel({
     const attempt = Symbol(field);
     const txId = tx.id;
     latestSave.current[field] = attempt;
+    if (field === 'account') accountFailedRef.current = false;
     const settle = (failed: boolean) => {
-      if (currentTxId.current === txId && latestSave.current[field] === attempt)
+      if (currentTxId.current === txId && latestSave.current[field] === attempt) {
+        if (field === 'account') accountFailedRef.current = failed;
         markUnsaved(field, failed);
+      }
     };
     save.then(
       () => settle(false),
@@ -267,8 +277,11 @@ export function TransactionDetailPanel({
                           );
                         }
                       }}
-                      className="text-xs text-text-tertiary bg-transparent rounded px-1 -ml-1 py-0.5 max-w-full truncate cursor-pointer hover:bg-hover hover:text-text focus:outline-none focus:ring-1 focus:ring-brand-600 disabled:opacity-60 disabled:cursor-not-allowed"
+                      className="text-xs text-text-tertiary bg-transparent rounded px-1 -ml-1 py-0.5 max-md:min-h-11 max-w-full truncate cursor-pointer hover:bg-hover hover:text-text focus:outline-none focus:ring-1 focus:ring-brand-600 disabled:opacity-60 disabled:cursor-not-allowed"
                     >
+                      {!accounts.some((a) => a.id === tx.accountId) && (
+                        <option value={tx.accountId}>{accountName || 'Closed account'}</option>
+                      )}
                       {accounts
                         .filter((a) => !a.closedAt || a.id === tx.accountId)
                         .map((a) => (

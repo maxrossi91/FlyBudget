@@ -426,6 +426,15 @@ describe('investment trading and holdings', () => {
     expect(latest.status).toBe(200);
     expect(latest.body).toMatchObject({ symbol: 'SAP', price: 12_000, source: 'manual' });
 
+    const latestInUsd = await req('GET', '/investments/prices/SAP/latest?currency=USD');
+    expect(latestInUsd.status).toBe(200);
+    expect(latestInUsd.body).toMatchObject({
+      symbol: 'SAP',
+      price: 13_200,
+      currency: 'USD',
+      source: 'manual',
+    });
+
     // Holdings converts EUR 120.00 -> USD 132.00 (13200 cents)
     const holdings = await req(
       'GET',
@@ -450,5 +459,62 @@ describe('investment trading and holdings', () => {
     const disabled = await req('PUT', '/investments/prices/settings', { enabled: false });
     expect(disabled.status).toBe(200);
     expect(disabled.body.lastError).toBeNull();
+
+    // Changing account type away from investment requires confirmation when trades exist
+    const blockedType = await req('PUT', `/accounts/${brokerage.id}`, { type: 'checking' });
+    expect(blockedType.status).toBe(409);
+    expect(blockedType.body.code).toBe('ACCOUNT_HAS_TRADES');
+    expect(blockedType.body.tradeCount).toBeGreaterThan(0);
+
+    const confirmedType = await req('PUT', `/accounts/${brokerage.id}`, {
+      type: 'checking',
+      confirmUnlinkTrades: true,
+    });
+    expect(confirmedType.status).toBe(200);
+    expect(confirmedType.body.type).toBe('checking');
+    expect(confirmedType.body.holdingsValue).toBe(0);
+  });
+
+  it('computes currencyDifference on cashBalance only (not holdingsValue) for FX investment accounts', async () => {
+    const today = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    db.delete(budgetSettings).run();
+    db.insert(budgetSettings).values({ id: 'budget', currency: 'USD' }).run();
+    db.insert(exchangeRates)
+      .values({
+        id: `manual:${today}:EUR:USD`,
+        date: today,
+        base: 'EUR',
+        quote: 'USD',
+        rate: '1.2',
+        source: 'manual',
+      })
+      .onConflictDoNothing()
+      .run();
+    ratesChanged();
+
+    const { body: eurInv } = await req('POST', '/accounts', {
+      name: 'EUR Brokerage',
+      type: 'investment',
+      currency: 'EUR',
+      startingBalance: 0,
+    });
+    await req('POST', '/transactions', {
+      accountId: eurInv.id,
+      date: today,
+      amount: 100_000,
+    });
+    await req('POST', '/transactions', {
+      accountId: eurInv.id,
+      date: today,
+      amount: -50_000,
+      trade: { tradeType: 'buy', symbol: 'ASML', quantity: '1', price: 50_000, fee: 0 },
+    });
+
+    const accts = await req('GET', '/accounts');
+    const row = (
+      accts.body as Array<{ id: string; currencyDifference: number | null; holdingsValue: number }>
+    ).find((a) => a.id === eurInv.id)!;
+    expect(row.holdingsValue).toBe(50_000);
+    expect(row.currencyDifference).toBe(0);
   });
 });

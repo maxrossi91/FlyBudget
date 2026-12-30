@@ -6,11 +6,16 @@ import { db } from '../db/index.js';
 import { accounts, tickerPrices, trades, transactions } from '../db/schema.js';
 import {
   accountHoldings,
+  convertPriceToCurrency,
   heldSharesForSymbol,
   isInvestmentType,
   validateAccountSymbolPositions,
 } from '../services/holdingsService.js';
-import { getBudgetSettings, updateBudgetSettings } from '../services/mainAmountService.js';
+import {
+  currencyContext,
+  getBudgetSettings,
+  updateBudgetSettings,
+} from '../services/mainAmountService.js';
 import { formatQuantityScaled, normalizeQuantity, parseQuantityScaled } from '../utils/decimal.js';
 import { symbolSchema, tradeSchema } from '../utils/tradeValidation.js';
 import { currencySchema, isoDate } from '../utils/validation.js';
@@ -180,6 +185,32 @@ investmentsRouter.get('/prices/:symbol/latest', async (req, res) => {
   if (!parsedSymbol.success) return res.status(400).json({ error: 'Invalid ticker symbol' });
   const symbol = parsedSymbol.data;
 
+  const ctx = currencyContext();
+  const queryCurrency =
+    typeof req.query.currency === 'string' && currencySchema.safeParse(req.query.currency).success
+      ? req.query.currency.toUpperCase()
+      : null;
+  const queryAccountId =
+    typeof req.query.accountId === 'string' && req.query.accountId.trim()
+      ? req.query.accountId.trim()
+      : null;
+  const targetCurrency =
+    queryCurrency ?? (queryAccountId ? (ctx.currencies.get(queryAccountId) ?? ctx.budget) : null);
+
+  const respondConverted = (
+    price: number,
+    sourceCurrency: string | null | undefined,
+    date: string,
+    source: string,
+  ) => {
+    if (!targetCurrency) {
+      return res.json({ symbol, price, date, source, currency: sourceCurrency ?? undefined });
+    }
+    const converted = convertPriceToCurrency(price, sourceCurrency, targetCurrency, date, ctx);
+    if (converted === null) return res.json(null);
+    return res.json({ symbol, price: converted, date, source, currency: targetCurrency });
+  };
+
   const dbRows = db
     .select()
     .from(tickerPrices)
@@ -192,35 +223,35 @@ investmentsRouter.get('/prices/:symbol/latest', async (req, res) => {
     const dbPrice = dbRows
       .filter((r) => r.date === latestDate)
       .sort((a, b) => (SOURCE_PRIORITY[b.source] ?? 0) - (SOURCE_PRIORITY[a.source] ?? 0))[0];
-    return res.json({
-      symbol,
-      price: dbPrice.price,
-      date: dbPrice.date,
-      source: dbPrice.source,
-    });
+    return respondConverted(dbPrice.price, dbPrice.currency, dbPrice.date, dbPrice.source);
   }
 
   const lastTrade = db
-    .select({ price: trades.price, date: transactions.date })
+    .select({
+      price: trades.price,
+      date: transactions.date,
+      accountCurrency: accounts.currency,
+    })
     .from(trades)
     .innerJoin(transactions, eq(trades.transactionId, transactions.id))
+    .innerJoin(accounts, eq(transactions.accountId, accounts.id))
     .where(eq(trades.symbol, symbol))
     .orderBy(desc(transactions.date))
     .limit(1)
     .get();
   if (lastTrade) {
-    return res.json({
-      symbol,
-      price: lastTrade.price,
-      date: lastTrade.date,
-      source: 'trade',
-    });
+    return respondConverted(
+      lastTrade.price,
+      lastTrade.accountCurrency ?? ctx.budget,
+      lastTrade.date,
+      'trade',
+    );
   }
 
   if (latestPriceHandler) {
     const fetched = await latestPriceHandler(symbol);
     if (fetched) {
-      return res.json({ symbol, ...fetched });
+      return respondConverted(fetched.price, fetched.currency, fetched.date, fetched.source);
     }
   }
   res.json(null);

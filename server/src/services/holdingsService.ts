@@ -44,7 +44,7 @@ interface PositionAccumulator {
 
 const SOURCE_PRIORITY: Record<string, number> = { manual: 3, api: 2, trade: 1 };
 
-function convertPriceToCurrency(
+export function convertPriceToCurrency(
   price: number,
   priceCurrency: string | null | undefined,
   targetCurrency: string,

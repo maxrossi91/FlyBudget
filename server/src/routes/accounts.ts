@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
-import { accounts, transactions } from '../db/schema.js';
+import { accounts, trades, transactions } from '../db/schema.js';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { z } from 'zod';
@@ -53,6 +53,7 @@ const updateSchema = z.object(fields).partial().extend({
   logo: logoSchema.optional(),
   // Reopens a closed account (undo of "Close account"); closing is DELETE
   closedAt: z.null().optional(),
+  confirmUnlinkTrades: z.boolean().optional(),
 });
 
 /**
@@ -71,9 +72,10 @@ function shown(
   const value = valueToday(balance, currency, ctx);
   // In another currency: how much more (or less) it's worth today than it was counted as
   let currencyDifference: number | null = null;
-  if (value.rateDate && value.mainBalance !== null) {
+  const cashValue = holdingsValue === 0 ? value : valueToday(cashBalance, currency, ctx);
+  if (cashValue.rateDate && cashValue.mainBalance !== null) {
     const booked = bookedValue(account, ctx);
-    currencyDifference = booked === null ? null : value.mainBalance - booked;
+    currencyDifference = booked === null ? null : cashValue.mainBalance - booked;
   }
   return {
     ...account,
@@ -276,7 +278,7 @@ accountsRouter.put('/:id', (req, res) => {
   const existing = db.select().from(accounts).where(eq(accounts.id, req.params.id)).get();
   if (!existing) return res.status(404).json({ error: 'Not found' });
 
-  const data = { ...parsed.data };
+  const { confirmUnlinkTrades, ...data } = parsed.data;
   if (data.currency !== undefined) {
     const budget = budgetCurrency();
     const before = existing.currency ?? budget;
@@ -298,8 +300,35 @@ accountsRouter.put('/:id', (req, res) => {
     data.currency = storedCurrency(data.currency);
   }
 
-  if (Object.keys(data).length) {
-    db.update(accounts).set(data).where(eq(accounts.id, req.params.id)).run();
+  let tradeIdsToUnlink: string[] = [];
+  if (data.type !== undefined && isInvestmentType(existing.type) && !isInvestmentType(data.type)) {
+    tradeIdsToUnlink = db
+      .select({ id: trades.id })
+      .from(trades)
+      .innerJoin(transactions, eq(trades.transactionId, transactions.id))
+      .where(eq(transactions.accountId, existing.id))
+      .all()
+      .map((r) => r.id);
+    if (tradeIdsToUnlink.length > 0 && !confirmUnlinkTrades) {
+      return res.status(409).json({
+        error: `Account has ${tradeIdsToUnlink.length} recorded trade(s). Confirm unlinking them to change the account type.`,
+        code: 'ACCOUNT_HAS_TRADES',
+        tradeCount: tradeIdsToUnlink.length,
+      });
+    }
+  }
+
+  if (Object.keys(data).length || tradeIdsToUnlink.length > 0) {
+    db.transaction((tx) => {
+      for (let i = 0; i < tradeIdsToUnlink.length; i += 500) {
+        tx.delete(trades)
+          .where(inArray(trades.id, tradeIdsToUnlink.slice(i, i + 500)))
+          .run();
+      }
+      if (Object.keys(data).length) {
+        tx.update(accounts).set(data).where(eq(accounts.id, req.params.id)).run();
+      }
+    });
   }
   const updated = db.select().from(accounts).where(eq(accounts.id, req.params.id)).get()!;
   res.json(withBalance(updated));

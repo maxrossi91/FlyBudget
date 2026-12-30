@@ -105,7 +105,7 @@ describe('PUT /api/transactions/:id (move account)', () => {
 
   it('recomputes mainAmount across currencies and clears it when moving to budget currency', async () => {
     db.delete(budgetSettings).run();
-    db.insert(budgetSettings).values({ id: 'default', currency: 'USD' }).run();
+    db.insert(budgetSettings).values({ id: 'budget', currency: 'USD' }).run();
     db.insert(exchangeRates)
       .values({
         id: 'manual:2026-08-01:EUR:USD',

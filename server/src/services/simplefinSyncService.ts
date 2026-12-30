@@ -6,7 +6,7 @@ import {
   accounts,
 } from '../db/schema.js';
 import { logError } from '../utils/log.js';
-import { eq, and } from 'drizzle-orm';
+import { eq } from 'drizzle-orm';
 import {
   fetchAccounts,
   simpleFinAmountToCents,

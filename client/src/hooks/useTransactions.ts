@@ -86,6 +86,9 @@ export function useUpdateTransaction() {
             payeeName: snapshot.payeeName,
             categoryId: snapshot.categoryId,
             notes: snapshot.notes,
+            ...(snapshot.mainAmountSource === 'manual' && snapshot.mainAmount !== null
+              ? { mainAmount: snapshot.mainAmount }
+              : {}),
             ...(data.accountId !== undefined ? { allowClosed: true } : {}),
           });
           invalidate();

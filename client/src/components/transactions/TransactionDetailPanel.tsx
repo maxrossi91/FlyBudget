@@ -267,14 +267,13 @@ export function TransactionDetailPanel({
                     <select
                       aria-label="Account"
                       value={tx.accountId}
-                      disabled={isReconciled || !canSave}
+                      disabled={
+                        isReconciled || !canSave || !!tx.children?.some((c) => c.reconciled === 1)
+                      }
                       onChange={(e) => {
                         const nextAccountId = e.target.value;
                         if (nextAccountId && nextAccountId !== tx.accountId) {
-                          trackSave(
-                            'account',
-                            updateTx.mutateAsync({ id: tx.id, data: { accountId: nextAccountId } }),
-                          );
+                          saveField('account', { accountId: nextAccountId });
                         }
                       }}
                       className="text-xs text-text-tertiary bg-transparent rounded px-1 -ml-1 py-0.5 max-md:min-h-11 max-w-full truncate cursor-pointer hover:bg-hover hover:text-text focus:outline-none focus:ring-1 focus:ring-brand-600 disabled:opacity-60 disabled:cursor-not-allowed"

@@ -1,7 +1,8 @@
 import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { Plus, Receipt, SearchX, Upload, Link2 } from 'lucide-react';
-import { useTransactions } from '../../hooks/useTransactions';
+import { Plus, Receipt, SearchX, Upload, Link2, ArrowRightLeft, X } from 'lucide-react';
+import { useTransactions, useMoveTransactions } from '../../hooks/useTransactions';
+import { useCanSave } from '../../hooks/useConnection';
 import { useCategories } from '../../hooks/useCategories';
 import { usePayees } from '../../hooks/usePayees';
 import { useAccounts } from '../../hooks/useAccounts';
@@ -28,6 +29,7 @@ import type { FilterState } from './TransactionFilters';
 import type { CategoryGroup } from '../../types';
 import type { CreateTransactionData } from '../../api/transactions';
 import { formatDay, formatDayLong } from '../../utils/dates';
+import { toggleSelection } from '../../utils/selection';
 
 /** Rows drawn at a time: every match is loaded, but drawing thousands at once is slow */
 const ROWS_PER_PAGE = 300;
@@ -147,12 +149,6 @@ export function TransactionTable({
     [detailId, transactions],
   );
 
-  useEffect(() => {
-    if (detailId && !transactions.some((tx) => tx.id === detailId)) {
-      setDetailId(null);
-    }
-  }, [detailId, transactions]);
-
   const [panelMounted, setPanelMounted] = useState(false);
   const [panelVisible, setPanelVisible] = useState(false);
   const panelTxRef = useRef<typeof selectedTx>(null);
@@ -231,6 +227,88 @@ export function TransactionTable({
     }
     return result;
   }, [groupedByDate, shownRows]);
+
+  const orderedIds = useMemo(
+    () => visibleGroups.flatMap((g) => g.txs.map((t) => t.id)),
+    [visibleGroups],
+  );
+  const [checkedIds, setCheckedIds] = useState<Set<string>>(new Set());
+  const [anchorId, setAnchorId] = useState<string | null>(null);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [targetAccountId, setTargetAccountId] = useState('');
+  const [moveNotice, setMoveNotice] = useState<string | null>(null);
+  const [moveError, setMoveError] = useState<string | null>(null);
+  const moveTxs = useMoveTransactions();
+  const canSave = useCanSave();
+
+  const openAccounts = useMemo(
+    () => accounts.filter((a) => !a.closedAt && a.id !== accountId),
+    [accounts, accountId],
+  );
+
+  useEffect(() => {
+    setCheckedIds(new Set());
+    setAnchorId(null);
+    setMoveNotice(null);
+  }, [params]);
+
+  useEffect(() => {
+    const visibleSet = new Set(transactions.map((t) => t.id));
+    setCheckedIds((prev) => {
+      if (prev.size === 0) return prev;
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of prev) {
+        if (visibleSet.has(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : prev;
+    });
+    if (detailId && !visibleSet.has(detailId)) {
+      setDetailId(null);
+    }
+  }, [transactions, detailId]);
+
+  function handleToggleCheck(id: string, shiftKey: boolean) {
+    const { next, anchor } = toggleSelection(checkedIds, orderedIds, id, shiftKey, anchorId);
+    setCheckedIds(next);
+    setAnchorId(anchor);
+  }
+
+  function openMoveModal() {
+    setTargetAccountId(openAccounts[0]?.id ?? '');
+    setMoveError(null);
+    setMoveOpen(true);
+  }
+
+  async function handleConfirmMove(e: React.FormEvent) {
+    e.preventDefault();
+    if (!targetAccountId || checkedIds.size === 0) return;
+    setMoveNotice(null);
+    setMoveError(null);
+    try {
+      const res = await moveTxs.mutateAsync({
+        ids: [...checkedIds],
+        targetAccountId,
+      });
+      setMoveOpen(false);
+      setCheckedIds(new Set());
+      setAnchorId(null);
+      if (res.moved.length === 0 && res.skipped.length > 0) {
+        setMoveNotice(
+          `No transactions moved; skipped ${res.skipped.length} (reconciled, transfer, split part, or already in account).`,
+        );
+      } else if (res.skipped.length > 0) {
+        setMoveNotice(
+          `Moved ${res.moved.length} transaction${res.moved.length === 1 ? '' : 's'}; skipped ${res.skipped.length}.`,
+        );
+      } else {
+        setMoveNotice(`Moved ${res.moved.length} transaction${res.moved.length === 1 ? '' : 's'}.`);
+      }
+    } catch (err) {
+      setMoveError(err instanceof Error ? err.message : 'Failed to move transactions.');
+    }
+  }
   const hiddenRows = transactions.length - visibleGroups.reduce((sum, g) => sum + g.txs.length, 0);
 
   function handleCreate(data: CreateTransactionData) {
@@ -295,6 +373,65 @@ export function TransactionTable({
 
       <div className="flex-1 flex overflow-hidden">
         <div className="flex-1 overflow-y-auto">
+          {checkedIds.size > 0 && !isPhone && (
+            <div className="sticky top-0 z-10 flex items-center justify-between gap-3 px-4 py-2 bg-brand-50 border-b border-brand-200 text-sm">
+              <div className="flex items-center gap-3">
+                <span className="font-medium text-brand-700">{checkedIds.size} selected</span>
+                <button
+                  type="button"
+                  onClick={() => setCheckedIds(new Set(orderedIds))}
+                  className="text-xs text-brand-600 hover:underline"
+                >
+                  Select all ({orderedIds.length})
+                </button>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!canSave || openAccounts.length === 0 || moveTxs.isPending}
+                  title={
+                    !canSave
+                      ? 'Unavailable while offline'
+                      : openAccounts.length === 0
+                        ? 'No other open accounts available'
+                        : undefined
+                  }
+                  onClick={openMoveModal}
+                >
+                  <ArrowRightLeft size={13} />
+                  Move to account
+                </Button>
+                <button
+                  type="button"
+                  aria-label="Clear selection"
+                  onClick={() => {
+                    setCheckedIds(new Set());
+                    setAnchorId(null);
+                  }}
+                  className="p-1 rounded text-text-tertiary hover:text-text hover:bg-surface"
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            </div>
+          )}
+          {moveNotice && (
+            <div
+              role="status"
+              className="flex items-center justify-between px-4 py-2 bg-surface-alt border-b border-border text-xs text-text-secondary"
+            >
+              <span>{moveNotice}</span>
+              <button
+                type="button"
+                aria-label="Dismiss notice"
+                onClick={() => setMoveNotice(null)}
+                className="p-0.5 text-text-tertiary hover:text-text"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          )}
           {/* Not in a category or month view: they may not belong there */}
           {!categoryId && !categoryIds?.length && !categoryGroupId && !month && (
             <>
@@ -440,6 +577,9 @@ export function TransactionTable({
                         }
                         showAccountCol={showAccountCol}
                         isSelected={detailId === tx.id}
+                        checked={checkedIds.has(tx.id)}
+                        anyChecked={checkedIds.size > 0}
+                        onToggleCheck={handleToggleCheck}
                         onOpenDetail={setDetailId}
                         onFilterCategory={(catId) =>
                           setFilters((f) => ({ ...f, categoryId: catId, datePreset: 'all' }))
@@ -515,6 +655,47 @@ export function TransactionTable({
           accountId={accountId}
         />
       )}
+
+      <Modal
+        isOpen={moveOpen}
+        onClose={() => setMoveOpen(false)}
+        title={`Move ${checkedIds.size} transaction${checkedIds.size === 1 ? '' : 's'} to account`}
+      >
+        <form onSubmit={handleConfirmMove} className="space-y-4">
+          <div>
+            <label
+              htmlFor="move-target-account"
+              className="block text-xs font-medium text-text-secondary mb-1.5"
+            >
+              Destination account
+            </label>
+            <select
+              id="move-target-account"
+              value={targetAccountId}
+              onChange={(e) => setTargetAccountId(e.target.value)}
+              className="block w-full rounded-md border border-border px-3 py-2 text-sm text-text bg-surface focus:border-brand-600 focus:outline-none focus:ring-1 focus:ring-brand-600"
+            >
+              {openAccounts.map((a) => (
+                <option key={a.id} value={a.id}>
+                  {a.name}
+                </option>
+              ))}
+            </select>
+          </div>
+          <p className="text-xs text-text-tertiary">
+            Reconciled transactions and transfers will be skipped automatically.
+          </p>
+          {moveError && <p className="text-xs text-negative">{moveError}</p>}
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="secondary" onClick={() => setMoveOpen(false)}>
+              Cancel
+            </Button>
+            <Button type="submit" disabled={!targetAccountId || moveTxs.isPending}>
+              {moveTxs.isPending ? 'Moving...' : 'Move'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       {panelMounted &&
         panelTx &&

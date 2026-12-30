@@ -26,6 +26,9 @@ interface Props {
   accountLogo?: string | null;
   showAccountCol?: boolean;
   isSelected?: boolean;
+  checked?: boolean;
+  anyChecked?: boolean;
+  onToggleCheck?: (id: string, shiftKey: boolean) => void;
   onOpenDetail: (id: string) => void;
   onFilterCategory?: (catId: string) => void;
   onFilterSearch?: (search: string) => void;
@@ -44,6 +47,9 @@ export function TransactionRow({
   accountLogo,
   showAccountCol,
   isSelected,
+  checked = false,
+  anyChecked = false,
+  onToggleCheck,
   onOpenDetail,
   onFilterCategory,
   onFilterSearch,
@@ -107,6 +113,27 @@ export function TransactionRow({
         }}
         data-testid="transaction-row"
       >
+        {onToggleCheck && (
+          <div
+            className={`mr-2 flex items-center shrink-0 transition-opacity ${
+              anyChecked || checked
+                ? 'opacity-100'
+                : 'opacity-0 group-hover/row:opacity-100 focus-within:opacity-100'
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <input
+              type="checkbox"
+              aria-label={`Select ${payeeName} on ${tx.date}`}
+              checked={checked}
+              onChange={(e) => {
+                const shift = (e.nativeEvent as MouseEvent).shiftKey ?? false;
+                onToggleCheck(tx.id, shift);
+              }}
+              className="h-4 w-4 rounded border-border accent-brand-600 cursor-pointer"
+            />
+          </div>
+        )}
         {/* Payee */}
         <div className="group/payee flex items-center gap-1 flex-[3] max-md:basis-full min-w-0 relative mr-3">
           <PayeeIcon

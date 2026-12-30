@@ -116,6 +116,20 @@ export const dismissTransferSuggestion = (transactionId: string, otherTransactio
     body: JSON.stringify({ transactionId, otherTransactionId }),
   });
 
+export interface MoveTransactionsResult {
+  moved: Array<{ id: string; previousAccountId: string }>;
+  skipped: Array<{
+    id: string;
+    reason: 'not_found' | 'reconciled' | 'transfer' | 'split_part' | 'same_account';
+  }>;
+}
+
+export const moveTransactions = (ids: string[], targetAccountId: string, allowClosed?: boolean) =>
+  apiFetch<MoveTransactionsResult>('/transactions/move', {
+    method: 'POST',
+    body: JSON.stringify({ ids, targetAccountId, ...(allowClosed ? { allowClosed } : {}) }),
+  });
+
 /** "Transfer: account" on an existing transaction: links its match there, or creates it */
 export const transferToAccount = (id: string, accountId: string) =>
   apiFetch<TransferLinkResult>(`/transactions/${id}/transfer`, {

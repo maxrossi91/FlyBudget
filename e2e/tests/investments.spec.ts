@@ -16,7 +16,7 @@ test.describe('investments', () => {
     await dialog.getByRole('textbox', { name: 'Ticker symbol' }).fill('AAPL');
     await dialog.getByRole('textbox', { name: 'Shares / Quantity' }).fill('10');
     await typeAmount(dialog.getByRole('textbox', { name: 'Price per share' }), '150');
-    await dialog.getByRole('button', { name: 'Record Trade' }).click();
+    await dialog.getByRole('button', { name: 'Record Buy' }).click();
     await expect(dialog).toBeHidden();
 
     // Cash = $10,000 - $1,500 = $8,500; Holdings = $1,500; Total = $10,000
@@ -67,7 +67,7 @@ test.describe('investments', () => {
     const panel = page.getByRole('complementary', { name: 'Transaction details' });
     await panel.getByRole('button', { name: 'Link to stock trade' }).click();
 
-    const dialog = page.getByRole('dialog', { name: /Link Transaction to Trade/i });
+    const dialog = page.getByRole('dialog', { name: 'Link to Stock Trade' });
     await dialog.getByRole('textbox', { name: 'Ticker symbol' }).fill('VTI');
     await dialog.getByRole('textbox', { name: 'Shares / Quantity' }).fill('8');
     await typeAmount(dialog.getByRole('textbox', { name: 'Price per share' }), '250');
@@ -86,6 +86,8 @@ test.describe('investments', () => {
     await expect(confirmDialog).toBeVisible();
     await confirmDialog.getByRole('button', { name: 'Change Type' }).click();
     await expect(editDialog).toBeHidden();
+    await expect(page.getByText('Holdings (1)')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Trade' })).toHaveCount(0);
 
     await expect
       .poll(async () => {
@@ -101,7 +103,7 @@ test.describe('investments', () => {
   test('toggles EOD price settings in Settings -> Investments', async ({ page, api }) => {
     await api.createAccount('Checking', 100_000);
     await open(page, '/settings');
-    await page.getByRole('tab', { name: 'Investments' }).click();
+    await page.getByRole('button', { name: 'Investments' }).click();
 
     const toggle = page.getByRole('checkbox', {
       name: /Automatically fetch end-of-day ticker prices/i,
@@ -111,7 +113,7 @@ test.describe('investments', () => {
     await expect(toggle).toBeChecked();
 
     await page.reload();
-    await page.getByRole('tab', { name: 'Investments' }).click();
+    await page.getByRole('button', { name: 'Investments' }).click();
     await expect(
       page.getByRole('checkbox', { name: /Automatically fetch end-of-day ticker prices/i }),
     ).toBeChecked();

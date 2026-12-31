@@ -53,8 +53,19 @@ export function useUpdateAccount() {
       return { old: accounts?.find((a) => a.id === id) };
     },
     onSuccess: (_, { id, data }, ctx) => {
-      qc.invalidateQueries({ queryKey: ['accounts'] });
-      if (!ctx?.old) return;
+      const invalidate = () => {
+        qc.invalidateQueries({ queryKey: ['accounts'] });
+        if (data.confirmUnlinkTrades || data.type !== undefined) {
+          qc.invalidateQueries({ queryKey: ['holdings'] });
+          qc.invalidateQueries({ queryKey: ['transactions'] });
+          qc.invalidateQueries({ queryKey: ['budget'] });
+          qc.invalidateQueries({ queryKey: ['budget-summary'] });
+          qc.invalidateQueries({ queryKey: ['category-history'] });
+          qc.invalidateQueries({ queryKey: ['reports'] });
+        }
+      };
+      invalidate();
+      if (!ctx?.old || data.confirmUnlinkTrades) return;
       const snapshot = ctx.old;
       useUndoStore.getState().push({
         description: `Edit account`,
@@ -64,11 +75,11 @@ export function useUpdateAccount() {
             type: snapshot.type,
             isOffBudget: snapshot.isOffBudget,
           });
-          qc.invalidateQueries({ queryKey: ['accounts'] });
+          invalidate();
         },
         redo: async () => {
           await accountsApi.updateAccount(id, data);
-          qc.invalidateQueries({ queryKey: ['accounts'] });
+          invalidate();
         },
       });
     },

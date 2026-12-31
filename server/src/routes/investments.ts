@@ -202,13 +202,15 @@ investmentsRouter.get('/prices/:symbol/latest', async (req, res) => {
     sourceCurrency: string | null | undefined,
     date: string,
     source: string,
-  ) => {
+  ): boolean => {
     if (!targetCurrency) {
-      return res.json({ symbol, price, date, source, currency: sourceCurrency ?? undefined });
+      res.json({ symbol, price, date, source, currency: sourceCurrency ?? undefined });
+      return true;
     }
     const converted = convertPriceToCurrency(price, sourceCurrency, targetCurrency, date, ctx);
-    if (converted === null) return res.json(null);
-    return res.json({ symbol, price: converted, date, source, currency: targetCurrency });
+    if (converted === null) return false;
+    res.json({ symbol, price: converted, date, source, currency: targetCurrency });
+    return true;
   };
 
   const dbRows = db
@@ -223,7 +225,7 @@ investmentsRouter.get('/prices/:symbol/latest', async (req, res) => {
     const dbPrice = dbRows
       .filter((r) => r.date === latestDate)
       .sort((a, b) => (SOURCE_PRIORITY[b.source] ?? 0) - (SOURCE_PRIORITY[a.source] ?? 0))[0];
-    return respondConverted(dbPrice.price, dbPrice.currency, dbPrice.date, dbPrice.source);
+    if (respondConverted(dbPrice.price, dbPrice.currency, dbPrice.date, dbPrice.source)) return;
   }
 
   const lastTrade = db
@@ -240,18 +242,22 @@ investmentsRouter.get('/prices/:symbol/latest', async (req, res) => {
     .limit(1)
     .get();
   if (lastTrade) {
-    return respondConverted(
-      lastTrade.price,
-      lastTrade.accountCurrency ?? ctx.budget,
-      lastTrade.date,
-      'trade',
-    );
+    if (
+      respondConverted(
+        lastTrade.price,
+        lastTrade.accountCurrency ?? ctx.budget,
+        lastTrade.date,
+        'trade',
+      )
+    ) {
+      return;
+    }
   }
 
   if (latestPriceHandler) {
     const fetched = await latestPriceHandler(symbol);
     if (fetched) {
-      return respondConverted(fetched.price, fetched.currency, fetched.date, fetched.source);
+      if (respondConverted(fetched.price, fetched.currency, fetched.date, fetched.source)) return;
     }
   }
   res.json(null);

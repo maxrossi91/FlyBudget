@@ -751,7 +751,7 @@ transactionsRouter.put('/:id', (req, res) => {
   if (existing.reconciled === 1)
     return res.status(403).json({ error: 'Cannot modify a reconciled transaction' });
 
-  const { trade: _tradeUpdate, ...data } = parsed.data;
+  const data = parsed.data;
   const changes = (key: keyof typeof data & keyof typeof existing) =>
     data[key] !== undefined && data[key] !== existing[key];
   if (

@@ -70,6 +70,12 @@ const settingsSchema = z.object({
     .refine((u) => !u || /^https:\/\//i.test(u), 'Price server URL must start with https://'),
 });
 
+const refreshBodySchema = z
+  .object({
+    symbol: symbolSchema.optional(),
+  })
+  .optional();
+
 // GET /api/investments/accounts/:id/holdings — positions & valuation for an investment account
 investmentsRouter.get('/accounts/:id/holdings', (req, res) => {
   const account = db.select().from(accounts).where(eq(accounts.id, req.params.id)).get();
@@ -77,10 +83,12 @@ investmentsRouter.get('/accounts/:id/holdings', (req, res) => {
   if (!isInvestmentType(account.type)) {
     return res.status(400).json({ error: 'Not an investment account' });
   }
-  const asOf =
-    typeof req.query.asOf === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(req.query.asOf)
-      ? req.query.asOf
-      : undefined;
+  let asOf: string | undefined;
+  if (req.query.asOf !== undefined) {
+    const parsedAsOf = isoDate.safeParse(req.query.asOf);
+    if (!parsedAsOf.success) return res.status(400).json({ error: 'Invalid asOf date' });
+    asOf = parsedAsOf.data;
+  }
   res.json(accountHoldings(account.id, asOf));
 });
 
@@ -96,7 +104,7 @@ investmentsRouter.get('/prices/status', (_req, res) => {
 });
 
 // PUT /api/investments/prices/settings — enable/disable EOD price downloads or set custom URL
-investmentsRouter.put('/prices/settings', (req, res) => {
+investmentsRouter.put('/prices/settings', (req, res, next) => {
   const parsed = settingsSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
   const nextUrl = parsed.data.url !== undefined ? parsed.data.url || null : undefined;
@@ -104,9 +112,10 @@ investmentsRouter.put('/prices/settings', (req, res) => {
     try {
       priceUrlChecker(nextUrl);
     } catch (err) {
-      return res.status(400).json({
-        error: err instanceof Error ? err.message : 'Invalid price server URL',
-      });
+      if (err instanceof Error && err.name === 'UnsafeUrlError') {
+        return res.status(400).json({ error: err.message });
+      }
+      return next(err);
     }
   }
   const prev = getBudgetSettings();
@@ -133,13 +142,14 @@ investmentsRouter.put('/prices/settings', (req, res) => {
 
 // POST /api/investments/prices/refresh — fetch latest EOD prices from external API
 investmentsRouter.post('/prices/refresh', async (req, res) => {
+  const parsedBody = refreshBodySchema.safeParse(req.body);
+  if (!parsedBody.success) {
+    return res.status(400).json({ error: parsedBody.error.flatten() });
+  }
   if (!refreshHandler) {
     return res.status(403).json({ error: 'Price downloads are not available in this mode' });
   }
-  const symbol =
-    typeof req.body?.symbol === 'string' && req.body.symbol.trim()
-      ? req.body.symbol.trim().toUpperCase()
-      : undefined;
+  const symbol = parsedBody.data?.symbol;
   try {
     const result = await refreshHandler(symbol);
     res.json(result);

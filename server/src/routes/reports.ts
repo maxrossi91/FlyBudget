@@ -9,7 +9,10 @@ import { isMonth, isRealDate } from '../utils/validation.js';
 import { inAccountBalance, isIncomeOrSpending, mainAmount } from '../services/balances.js';
 import { currencyContext, todayIso, valueToday } from '../services/mainAmountService.js';
 import { isForeign } from '../utils/currencies.js';
-import { investmentHoldingsTimeline, isInvestmentType } from '../services/holdingsService.js';
+import {
+  investmentHoldingsTimelineForPeriods,
+  isInvestmentType,
+} from '../services/holdingsService.js';
 
 export const reportsRouter = Router();
 
@@ -157,14 +160,21 @@ reportsRouter.get('/net-worth', (req, res) => {
     const asOf = isDaily ? period : monthEnd(period);
     return asOf < today ? asOf : today;
   });
-  const holdingsByDate = investmentHoldingsTimeline(effectiveDates, ctx);
+  const holdingsByPeriod = investmentHoldingsTimelineForPeriods(
+    periods.map((period, idx) => ({
+      key: period,
+      positionDate: isDaily ? period : monthEnd(period),
+      priceDate: effectiveDates[idx],
+    })),
+    ctx,
+  );
 
   const result = periods.map((period, idx) => {
     let assets = 0,
       liabilities = 0;
     const unconverted = new Set<string>();
     const effectiveAsOf = effectiveDates[idx];
-    const holdingsForDate = holdingsByDate.get(effectiveAsOf);
+    const holdingsForDate = holdingsByPeriod.get(period);
     for (const c of cursors) {
       while (c.next < c.entries.length && c.entries[c.next].period <= period) {
         c.balance += c.entries[c.next++].total;

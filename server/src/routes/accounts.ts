@@ -96,7 +96,9 @@ function withBalance(account: typeof accounts.$inferSelect) {
     .from(transactions)
     .where(eq(transactions.accountId, account.id))
     .get();
-  const holdingsValue = isInvestmentType(account.type) ? accountHoldingsValue(account.id) : 0;
+  const holdingsValue = isInvestmentType(account.type)
+    ? accountHoldingsValue(account.id, undefined, { includeFutureTrades: true })
+    : 0;
   return shown(account, account.startingBalance + sum, holdingsValue, any, currencyContext());
 }
 
@@ -123,7 +125,7 @@ accountsRouter.get('/', (_req, res) => {
     .all();
 
   const sumMap = new Map(sums.map((s) => [s.accountId, s]));
-  const holdingsMap = allInvestmentHoldingsValues();
+  const holdingsMap = allInvestmentHoldingsValues(undefined, { includeFutureTrades: true });
   const ctx = currencyContext();
   res.json(
     rows.map((a) => ({
@@ -143,6 +145,7 @@ accountsRouter.get('/balances-ago', (_req, res) => {
   const oneMonthAgo = new Date();
   oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
   const cutoff = oneMonthAgo.toISOString().slice(0, 10);
+  const cutoffInclusive = new Date(oneMonthAgo.getTime() - 86_400_000).toISOString().slice(0, 10);
 
   const rows = db.select().from(accounts).where(isNull(accounts.closedAt)).all();
   const sums = db
@@ -156,7 +159,7 @@ accountsRouter.get('/balances-ago', (_req, res) => {
     .all();
 
   const sumMap = Object.fromEntries(sums.map((s) => [s.accountId, s.sum]));
-  const holdingsAgoMap = allInvestmentHoldingsValues(cutoff);
+  const holdingsAgoMap = allInvestmentHoldingsValues(cutoffInclusive);
   const result: Record<string, number> = {};
   for (const a of rows) {
     const cash = a.startingBalance + (sumMap[a.id] ?? 0);

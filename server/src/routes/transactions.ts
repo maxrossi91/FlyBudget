@@ -259,6 +259,17 @@ function alreadyCreated(txId: string) {
   return children.length ? { ...row, children } : row;
 }
 
+function nextTradeBaseMs(accountId: string): number {
+  const row = db
+    .select({ maxCreatedAt: sql<string | null>`max(${transactions.createdAt})` })
+    .from(transactions)
+    .where(eq(transactions.accountId, accountId))
+    .get();
+  const parsed = row?.maxCreatedAt ? Date.parse(row.maxCreatedAt) : NaN;
+  const minNext = Number.isFinite(parsed) ? parsed + 1 : 0;
+  return Math.max(Date.now(), minNext);
+}
+
 // POST /transactions — supports optional splits array
 transactionsRouter.post('/', (req, res) => {
   const parsed = createSchema.safeParse(req.body);
@@ -283,6 +294,7 @@ transactionsRouter.post('/', (req, res) => {
     if (trade.tradeType === 'buy' && finalAmount > 0) {
       return res.status(400).json({ error: 'Buy trades must have a negative or zero cash impact' });
     }
+    const tradeCreatedAt = new Date(nextTradeBaseMs(rest.accountId)).toISOString();
     if (trade.tradeType === 'sell') {
       const held = heldSharesForSymbol(rest.accountId, trade.symbol, rest.date);
       const sellQty = parseQuantityScaled(normalizedQty)!;
@@ -296,6 +308,7 @@ transactionsRouter.post('/', (req, res) => {
           {
             transactionId: '__new__',
             date: rest.date,
+            createdAt: tradeCreatedAt,
             tradeType: 'sell',
             quantity: normalizedQty,
           },
@@ -322,8 +335,9 @@ transactionsRouter.post('/', (req, res) => {
           categoryId: null,
           importedId: null,
           id: txId,
+          createdAt: tradeCreatedAt,
         },
-        { keepUserCategory: true, keepUserNotes: true },
+        undefined,
       );
       const tradeRow = {
         id: nanoid(),
@@ -334,7 +348,7 @@ transactionsRouter.post('/', (req, res) => {
         quantity: normalizedQty,
         price: trade.price,
         fee: trade.fee,
-        createdAt: new Date().toISOString(),
+        createdAt: tradeCreatedAt,
       };
       db.insert(trades).values(tradeRow).run();
       return { transaction: { ...inserted.transaction, trade: tradeRow } };
@@ -642,10 +656,22 @@ transactionsRouter.post('/import/confirm', (req, res) => {
   // Validate trade rows (cash sign & chronological overselling) before inserting
   const pendingTradesBySymbol = new Map<
     string,
-    Array<{ transactionId: string; date: string; tradeType: 'buy' | 'sell'; quantity: string }>
+    Array<{
+      transactionId: string;
+      date: string;
+      createdAt: string;
+      tradeType: 'buy' | 'sell';
+      quantity: string;
+    }>
   >();
+  const seenImportedIds = new Set<string>();
+  const tradeCreatedAtByIndex = new Map<number, string>();
+  let nextMs = nextTradeBaseMs(accountId);
+
   for (let i = 0; i < rows.length; i++) {
     const row = rows[i];
+    if (seenImportedIds.has(row.importedId)) continue;
+    seenImportedIds.add(row.importedId);
     if (!row.trade) continue;
     if (row.trade.tradeType === 'buy' && row.amount > 0) {
       return res.status(400).json({ error: 'Buy trades must have a negative or zero cash impact' });
@@ -663,10 +689,13 @@ transactionsRouter.post('/import/confirm', (req, res) => {
       )
       .get();
     if (dup) continue;
+    const createdAt = new Date(nextMs++).toISOString();
+    tradeCreatedAtByIndex.set(i, createdAt);
     const list = pendingTradesBySymbol.get(row.trade.symbol) ?? [];
     list.push({
       transactionId: `__import_${i}`,
       date: row.date,
+      createdAt,
       tradeType: row.trade.tradeType,
       quantity: normalizeQuantity(row.trade.quantity)!,
     });
@@ -682,7 +711,8 @@ transactionsRouter.post('/import/confirm', (req, res) => {
 
   // One transaction: all rows or none, and far faster than a commit per row
   db.transaction(() => {
-    for (const row of rows) {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
       const dup = db
         .select()
         .from(transactions)
@@ -693,6 +723,7 @@ transactionsRouter.post('/import/confirm', (req, res) => {
       if (dup) continue;
 
       const defaultPayee = row.trade ? row.trade.symbol : null;
+      const tradeCreatedAt = tradeCreatedAtByIndex.get(i);
       const inserted = insertNewTransaction(
         {
           accountId,
@@ -704,6 +735,7 @@ transactionsRouter.post('/import/confirm', (req, res) => {
           notes: row.notes ?? null,
           categoryId: null,
           importedId: row.importedId,
+          ...(tradeCreatedAt ? { createdAt: tradeCreatedAt } : {}),
         },
         row.trade ? undefined : ruleOpts,
       );
@@ -718,7 +750,7 @@ transactionsRouter.post('/import/confirm', (req, res) => {
             quantity: normalizeQuantity(row.trade.quantity)!,
             price: row.trade.price,
             fee: row.trade.fee,
-            createdAt: new Date().toISOString(),
+            createdAt: tradeCreatedAt ?? new Date().toISOString(),
           })
           .run();
       }

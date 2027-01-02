@@ -449,6 +449,25 @@ describe('investment trading and holdings', () => {
     // Net worth timeline includes holdings
     const nw = await req('GET', '/reports/net-worth?from=2026-04&to=2026-04');
     expect(nw.status).toBe(200);
+    expect(nw.body[0].assets).toBeGreaterThanOrEqual(13_200);
+
+    // Malformed refresh body and invalid asOf date return 400
+    expect((await req('POST', '/investments/prices/refresh', { symbol: 123 })).status).toBe(400);
+    expect(
+      (await req('GET', `/investments/accounts/${brokerage.id}/holdings?asOf=not-a-date`)).status,
+    ).toBe(400);
+
+    // Trade value overflow is rejected by schema before any write
+    expect(
+      (
+        await req('POST', '/transactions', {
+          accountId: brokerage.id,
+          date: '2026-04-05',
+          amount: -100,
+          trade: { tradeType: 'buy', symbol: 'SAP', quantity: '1000000', price: 1e13, fee: 0 },
+        })
+      ).status,
+    ).toBe(400);
 
     // Price settings rejects private URL and clears error when disabled
     expect(

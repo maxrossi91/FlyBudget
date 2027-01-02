@@ -70,4 +70,32 @@ describe('pricesFromChartResponse', () => {
     expect(rows).toHaveLength(1);
     expect(rows[0].price).toBe(24265);
   });
+
+  it('normalizes GBp sub-unit currencies and rounds half-away-from-zero in decimalToMinor', () => {
+    const gbp = pricesFromChartResponse('VOD.L', {
+      chart: {
+        result: [
+          {
+            meta: { currency: 'GBp' },
+            timestamp: [1733356800],
+            indicators: { quote: [{ close: [7250] }] },
+          },
+        ],
+      },
+    });
+    expect(gbp[0]).toMatchObject({ symbol: 'VOD.L', currency: 'GBP', price: 7250 });
+
+    const usd = pricesFromChartResponse('PENNY', {
+      chart: {
+        result: [
+          {
+            meta: { currency: 'USD' },
+            timestamp: [1733356800],
+            indicators: { quote: [{ close: [1.005] }] },
+          },
+        ],
+      },
+    });
+    expect(usd[0]).toMatchObject({ symbol: 'PENNY', currency: 'USD', price: 101 });
+  });
 });

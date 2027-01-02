@@ -17,7 +17,7 @@ describe('decimal share math', () => {
           if (whole === 0 && frac === 0) return;
           const raw = `${whole}.${String(frac).padStart(8, '0')}`;
           const scaled = parseQuantityScaled(raw);
-          expect(scaled).not.toBeNull();
+          expect(scaled).toBe(BigInt(whole) * 100_000_000n + BigInt(frac));
           const normalized = normalizeQuantity(raw);
           expect(normalized).toBe(formatQuantityScaled(scaled!));
         },

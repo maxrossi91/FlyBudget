@@ -1,6 +1,6 @@
 import { db } from '../db/index.js';
 import { categories, payees, rules, transactions } from '../db/schema.js';
-import { and, desc, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, desc, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import {
   computeSplitAmounts,
@@ -78,6 +78,8 @@ export type NewTransactionInput = {
   id?: string;
   /** A balance correction (reconciliation, "Update value"): not categorized by rules */
   isAdjustment?: boolean;
+  /** Optional explicit timestamp for deterministic chronological ordering */
+  createdAt?: string;
 };
 
 type InsertOptions = {
@@ -139,7 +141,7 @@ export function insertNewTransaction(input: NewTransactionInput, opts: InsertOpt
     importedId: input.importedId,
     // What it's worth in the budget's currency, when its account has another
     ...newRowValue(tx, opts.currencies ?? currencyContext()),
-    createdAt: now,
+    createdAt: input.createdAt ?? now,
   };
 
   const parts = split && computeSplitAmounts(tx.amount, split);
@@ -250,6 +252,7 @@ function candidates(opts: PlanOptions): TxRow[] {
     isNull(transactions.transferTransactionId),
     isNull(transactions.parentTransactionId),
     eq(transactions.isParent, 0),
+    sql`not exists (select 1 from trades where trades.transaction_id = ${transactions.id})`,
   ];
   if (opts.scope === 'uncategorized') where.push(isNull(transactions.categoryId));
   if (opts.transactionIds) {

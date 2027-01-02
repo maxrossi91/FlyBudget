@@ -84,6 +84,15 @@ const yahooChartSchema = z.object({
   }),
 });
 
+const SUBUNIT_CURRENCY: Record<string, { currency: string; divisor: number }> = {
+  GBp: { currency: 'GBP', divisor: 100 },
+  GBX: { currency: 'GBP', divisor: 100 },
+  ILA: { currency: 'ILS', divisor: 100 },
+  ILX: { currency: 'ILS', divisor: 100 },
+  ZAc: { currency: 'ZAR', divisor: 100 },
+  ZAX: { currency: 'ZAR', divisor: 100 },
+};
+
 /** Parse a Yahoo-style chart JSON response into `ticker_prices` rows. Pure for unit testing. */
 export function pricesFromChartResponse(
   symbol: string,
@@ -94,7 +103,10 @@ export function pricesFromChartResponse(
   if (!result) {
     throw new PriceFetchError(`The price server sent something unexpected for ${symbol}`);
   }
-  const currency = (result.meta.currency ?? 'USD').toUpperCase();
+  const rawCurrency = result.meta.currency ?? 'USD';
+  const subunit = SUBUNIT_CURRENCY[rawCurrency];
+  const currency = (subunit ? subunit.currency : rawCurrency).toUpperCase();
+  const divisor = subunit?.divisor ?? 1;
   const minor = minorUnits(currency);
   const timestamps = result.timestamp ?? [];
   const closes = result.indicators.quote?.[0]?.close ?? [];
@@ -111,7 +123,9 @@ export function pricesFromChartResponse(
     const date = d.toISOString().slice(0, 10);
     if (seenDates.has(date)) continue;
     seenDates.add(date);
-    const price = decimalToMinor(close.toFixed(minor), minor);
+    const adjusted = divisor === 1 ? close : close / divisor;
+    const decimalText = String(adjusted).includes('e') ? adjusted.toFixed(12) : String(adjusted);
+    const price = decimalToMinor(decimalText, minor);
     if (price === null || price <= 0) continue;
     rows.push({
       id: `api:${date}:${symbol}`,
@@ -195,32 +209,51 @@ export async function refreshTickerPrices(onlySymbol?: string): Promise<{ update
   }
 
   let updated = 0;
+  let lastError: unknown = null;
+  let succeeded = 0;
   const nowSec = Math.floor(Date.now() / 1000);
   try {
     for (const { symbol, earliestDate } of symbols) {
-      const latestApi = db
-        .select({ d: sql<string | null>`max(${tickerPrices.date})` })
-        .from(tickerPrices)
-        .where(and(eq(tickerPrices.symbol, symbol), eq(tickerPrices.source, 'api')))
-        .get()?.d;
+      try {
+        const range = db
+          .select({
+            minD: sql<string | null>`min(${tickerPrices.date})`,
+            maxD: sql<string | null>`max(${tickerPrices.date})`,
+          })
+          .from(tickerPrices)
+          .where(and(eq(tickerPrices.symbol, symbol), eq(tickerPrices.source, 'api')))
+          .get();
 
-      const fromDate = latestApi ?? earliestDate;
-      const fromMs = Date.parse(`${fromDate}T00:00:00Z`);
-      // Subtract 5 days overlap so corrections/recent closes are always picked up
-      const period1 = Math.max(0, Math.floor(fromMs / 1000) - 5 * 86400);
-      const requestUrl = `${base}/${encodeURIComponent(symbol)}?interval=1d&period1=${period1}&period2=${nowSec}`;
-      const body = await getJson(requestUrl, trusted);
-      const rows = pricesFromChartResponse(symbol, body);
-      upsertPrices(rows);
-      updated += rows.length;
+        const fromDate =
+          !range?.minD || range.minD > earliestDate ? earliestDate : (range.maxD ?? earliestDate);
+        const fromMs = Date.parse(`${fromDate}T00:00:00Z`);
+        // Subtract 5 days overlap so corrections/recent closes are always picked up
+        const period1 = Math.max(0, Math.floor(fromMs / 1000) - 5 * 86400);
+        const requestUrl = `${base}/${encodeURIComponent(symbol)}?interval=1d&period1=${period1}&period2=${nowSec}`;
+        const body = await getJson(requestUrl, trusted);
+        const rows = pricesFromChartResponse(symbol, body);
+        upsertPrices(rows);
+        updated += rows.length;
+        succeeded++;
+      } catch (err) {
+        lastError = err;
+      }
     }
+    if (lastError && succeeded === 0) {
+      throw lastError;
+    }
+    const lastMessage = lastError
+      ? lastError instanceof PriceFetchError
+        ? lastError.message
+        : "Couldn't refresh ticker prices"
+      : null;
     if (!onlySymbol) {
       updateBudgetSettings({
         pricesLastFetchedAt: new Date().toISOString(),
-        pricesLastError: null,
+        pricesLastError: lastMessage,
       });
     } else {
-      updateBudgetSettings({ pricesLastError: null });
+      updateBudgetSettings({ pricesLastError: lastMessage });
     }
     return { updated };
   } catch (err) {

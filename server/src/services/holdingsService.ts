@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray, lte } from 'drizzle-orm';
 import { db } from '../db/index.js';
 import { accounts, tickerPrices, trades, transactions } from '../db/schema.js';
-import { currencyContext, type CurrencyContext } from './mainAmountService.js';
+import { currencyContext, todayIso, type CurrencyContext } from './mainAmountService.js';
 import { minorUnits } from '../utils/currencies.js';
 import { convertMinor } from '../utils/money.js';
 import {
@@ -35,9 +35,12 @@ export interface Holding {
   unrealizedGainPct: number | null;
 }
 
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+const toSafeNumber = (val: bigint): number => Number(val > MAX_SAFE_BIG ? MAX_SAFE_BIG : val);
+
 interface PositionAccumulator {
   shares: bigint;
-  costBasis: number;
+  costBasis: bigint;
   lastTradePrice: number;
   lastTradeDate: string;
 }
@@ -143,7 +146,7 @@ function accumulatePositions(
     if (qty === null || qty <= 0n) continue;
     const pos = map.get(r.symbol) ?? {
       shares: 0n,
-      costBasis: 0,
+      costBasis: 0n,
       lastTradePrice: r.price,
       lastTradeDate: r.date,
     };
@@ -151,17 +154,17 @@ function accumulatePositions(
     pos.lastTradeDate = r.date;
 
     if (r.tradeType === 'buy') {
-      const tradeCost = multiplyScaledByMinorUnits(qty, r.price) + r.fee;
+      const tradeCost = BigInt(multiplyScaledByMinorUnits(qty, r.price)) + BigInt(r.fee);
       pos.shares += qty;
       pos.costBasis += tradeCost;
     } else if (r.tradeType === 'sell') {
       if (pos.shares > 0n) {
         const sold = qty > pos.shares ? pos.shares : qty;
-        const removedCost = Number(divRoundBigInt(BigInt(pos.costBasis) * sold, pos.shares));
-        pos.costBasis = Math.max(0, pos.costBasis - removedCost);
+        const removedCost = divRoundBigInt(pos.costBasis * sold, pos.shares);
+        pos.costBasis = pos.costBasis > removedCost ? pos.costBasis - removedCost : 0n;
       }
       pos.shares = qty >= pos.shares ? 0n : pos.shares - qty;
-      if (pos.shares === 0n) pos.costBasis = 0;
+      if (pos.shares === 0n) pos.costBasis = 0n;
     }
     map.set(r.symbol, pos);
   }
@@ -171,7 +174,7 @@ function accumulatePositions(
 /** Current holdings (non-zero positions) for one investment account as of `asOfDate`. */
 export function accountHoldings(
   accountId: string,
-  asOfDate = new Date().toISOString().slice(0, 10),
+  asOfDate = todayIso(),
   opts?: { includeFutureTrades?: boolean },
 ): Holding[] {
   const ctx = currencyContext();
@@ -222,16 +225,17 @@ export function accountHoldings(
           ctx,
         ) ?? multiplyScaledByMinorUnits(pos.shares, latestPrice))
       : rawMarketValue;
-    const avgCost = Number(divRoundBigInt(BigInt(pos.costBasis) * QUANTITY_SCALE, pos.shares));
-    const unrealizedGain = marketValue - pos.costBasis;
+    const totalCost = toSafeNumber(pos.costBasis);
+    const avgCost = toSafeNumber(divRoundBigInt(pos.costBasis * QUANTITY_SCALE, pos.shares));
+    const unrealizedGain = marketValue - totalCost;
     const unrealizedGainPct =
-      pos.costBasis > 0 ? Math.round((unrealizedGain / pos.costBasis) * 10_000) / 100 : null;
+      totalCost > 0 ? Math.round((unrealizedGain / totalCost) * 10_000) / 100 : null;
 
     holdings.push({
       symbol: sym,
       shares: formatQuantityScaled(pos.shares),
       avgCost,
-      totalCost: pos.costBasis,
+      totalCost,
       latestPrice,
       priceDate,
       priceSource,
@@ -247,7 +251,7 @@ export function accountHoldings(
 export function heldSharesForSymbol(
   accountId: string,
   symbol: string,
-  asOfDate = new Date().toISOString().slice(0, 10),
+  asOfDate = todayIso(),
 ): bigint {
   const rows = db
     .select({
@@ -368,7 +372,7 @@ export function validateAccountSymbolPositions(
 /** Total market value of holdings for one account as of `asOfDate`. */
 export function accountHoldingsValue(
   accountId: string,
-  asOfDate = new Date().toISOString().slice(0, 10),
+  asOfDate = todayIso(),
   opts?: { includeFutureTrades?: boolean },
 ): number {
   return accountHoldings(accountId, asOfDate, opts).reduce((sum, h) => sum + h.marketValue, 0);
@@ -376,7 +380,7 @@ export function accountHoldingsValue(
 
 /** Batch holdings market value for all open investment accounts as of `asOfDate`. */
 export function allInvestmentHoldingsValues(
-  asOfDate = new Date().toISOString().slice(0, 10),
+  asOfDate = todayIso(),
   opts?: { includeFutureTrades?: boolean },
 ): Map<string, number> {
   const ctx = currencyContext();

@@ -1,5 +1,5 @@
 import { db } from '../db/index.js';
-import { plaidItems, plaidAccountMappings, transactions, accounts } from '../db/schema.js';
+import { plaidItems, plaidAccountMappings, trades, transactions, accounts } from '../db/schema.js';
 import { logError } from '../utils/log.js';
 import { eq, and, inArray } from 'drizzle-orm';
 import { syncTransactions, plaidAmountToCents, plaidBalanceToCents } from './plaidService.js';
@@ -7,6 +7,7 @@ import { buildRuleContext, insertNewTransaction, loadRules } from './ruleService
 import { currencyContext, refreshMainAmounts } from './mainAmountService.js';
 import { minorUnits } from '../utils/currencies.js';
 import { accountTransactionSum } from './balances.js';
+import { validateAccountSymbolPositions } from './holdingsService.js';
 import { deleteTransactionRow } from './transactionHelpers.js';
 import { syncedTransferChange } from './transferService.js';
 
@@ -115,6 +116,38 @@ export async function syncPlaidItem(plaidItemId: string): Promise<SyncResult> {
 
       // Plaid's `name` is the original bank description, as on the added path
       const importedPayee = tx.name || payeeName;
+      const existingTrade = db
+        .select()
+        .from(trades)
+        .where(eq(trades.transactionId, existing.id))
+        .get();
+      if (existingTrade) {
+        const signInvalid =
+          (existingTrade.tradeType === 'buy' && amount > 0) ||
+          (existingTrade.tradeType === 'sell' && amount < 0);
+        const timelineErr = validateAccountSymbolPositions(
+          existing.accountId,
+          existingTrade.symbol,
+          {
+            overrideTx: {
+              transactionId: existing.id,
+              date: tx.date,
+              createdAt: existing.createdAt,
+              tradeType: existingTrade.tradeType as 'buy' | 'sell',
+              quantity: existingTrade.quantity,
+            },
+          },
+        );
+        if (signInvalid || timelineErr) {
+          // Keep user-linked trade invariants intact; only refresh raw bank text
+          db.update(transactions)
+            .set({ importedPayee })
+            .where(eq(transactions.id, existing.id))
+            .run();
+          result.modified++;
+          continue;
+        }
+      }
       // One transaction: the other side of a transfer and this row change together
       db.transaction(() => {
         // A transfer's other side follows, or the two are unlinked (see syncedTransferChange)
@@ -162,6 +195,20 @@ export async function syncPlaidItem(plaidItemId: string): Promise<SyncResult> {
             .get()
         : undefined;
       if (!existing || existing.reconciled === 1) continue;
+
+      const existingTrade = db
+        .select()
+        .from(trades)
+        .where(eq(trades.transactionId, existing.id))
+        .get();
+      if (
+        existingTrade?.tradeType === 'buy' &&
+        validateAccountSymbolPositions(existing.accountId, existingTrade.symbol, {
+          excludeTxId: existing.id,
+        })
+      ) {
+        continue;
+      }
 
       deleteTransactionRow(existing);
       result.removed++;

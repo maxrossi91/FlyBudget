@@ -248,7 +248,7 @@ investmentsRouter.get('/prices/:symbol/latest', async (req, res) => {
     .innerJoin(transactions, eq(trades.transactionId, transactions.id))
     .innerJoin(accounts, eq(transactions.accountId, accounts.id))
     .where(eq(trades.symbol, symbol))
-    .orderBy(desc(transactions.date))
+    .orderBy(desc(transactions.date), desc(transactions.createdAt), desc(transactions.id))
     .limit(1)
     .get();
   if (lastTrade) {

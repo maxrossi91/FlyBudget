@@ -256,7 +256,12 @@ function alreadyCreated(txId: string) {
     .from(transactions)
     .where(eq(transactions.parentTransactionId, txId))
     .all();
-  return children.length ? { ...row, children } : row;
+  const trade = db.select().from(trades).where(eq(trades.transactionId, txId)).get();
+  return {
+    ...row,
+    ...(children.length ? { children } : {}),
+    ...(trade ? { trade } : {}),
+  };
 }
 
 function nextTradeBaseMs(accountId: string): number {

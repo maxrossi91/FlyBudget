@@ -25,12 +25,14 @@ export function useCreateTransaction() {
     onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
       useUndoStore.getState().push({
         description: `Create transaction`,
         undo: async () => {
           await txApi.deleteTransaction(created.id);
           qc.invalidateQueries({ queryKey: ['transactions'] });
           qc.invalidateQueries({ queryKey: ['accounts'] });
+          qc.invalidateQueries({ queryKey: ['holdings'] });
         },
         redo: async () => {
           await txApi.createTransaction({
@@ -41,9 +43,22 @@ export function useCreateTransaction() {
             payeeName: created.payeeName,
             categoryId: created.categoryId,
             notes: created.notes,
+            ...(created.trade
+              ? {
+                  trade: {
+                    tradeType: created.trade.tradeType,
+                    symbol: created.trade.symbol,
+                    assetType: created.trade.assetType ?? null,
+                    quantity: created.trade.quantity,
+                    price: created.trade.price,
+                    fee: created.trade.fee,
+                  },
+                }
+              : {}),
           });
           qc.invalidateQueries({ queryKey: ['transactions'] });
           qc.invalidateQueries({ queryKey: ['accounts'] });
+          qc.invalidateQueries({ queryKey: ['holdings'] });
         },
       });
     },
@@ -67,6 +82,7 @@ export function useUpdateTransaction() {
       const invalidate = () => {
         qc.invalidateQueries({ queryKey: ['transactions'] });
         qc.invalidateQueries({ queryKey: ['accounts'] });
+        qc.invalidateQueries({ queryKey: ['holdings'] });
         qc.invalidateQueries({ queryKey: ['budget'] });
         qc.invalidateQueries({ queryKey: ['budget-summary'] });
         qc.invalidateQueries({ queryKey: ['category-history'] });
@@ -148,6 +164,7 @@ export function useDeleteTransaction() {
     onSuccess: (snapshot) => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
       if (!snapshot) return;
       useUndoStore.getState().push({
         description: `Delete transaction`,
@@ -160,14 +177,28 @@ export function useDeleteTransaction() {
             payeeName: snapshot.payeeName,
             categoryId: snapshot.categoryId,
             notes: snapshot.notes,
+            ...(snapshot.trade
+              ? {
+                  trade: {
+                    tradeType: snapshot.trade.tradeType,
+                    symbol: snapshot.trade.symbol,
+                    assetType: snapshot.trade.assetType ?? null,
+                    quantity: snapshot.trade.quantity,
+                    price: snapshot.trade.price,
+                    fee: snapshot.trade.fee,
+                  },
+                }
+              : {}),
           });
           qc.invalidateQueries({ queryKey: ['transactions'] });
           qc.invalidateQueries({ queryKey: ['accounts'] });
+          qc.invalidateQueries({ queryKey: ['holdings'] });
         },
         redo: async () => {
           // Can't delete same id (new one was created), just re-delete latest
           // For simplicity, redo of delete is not supported after undo
           qc.invalidateQueries({ queryKey: ['transactions'] });
+          qc.invalidateQueries({ queryKey: ['holdings'] });
         },
       });
     },
@@ -182,6 +213,7 @@ export function useReconcileAccount() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
     },
   });
 }
@@ -193,6 +225,7 @@ export function useCreateTransfer() {
     onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
       const ids = created.map((t) => t.id);
       useUndoStore.getState().push({
         description: `Create transfer`,
@@ -227,6 +260,7 @@ export function useImportConfirm() {
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ['transactions'] });
       qc.invalidateQueries({ queryKey: ['accounts'] });
+      qc.invalidateQueries({ queryKey: ['holdings'] });
     },
   });
 }

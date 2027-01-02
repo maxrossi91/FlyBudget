@@ -228,13 +228,13 @@ investmentsRouter.get('/prices/:symbol/latest', async (req, res) => {
     .from(tickerPrices)
     .where(eq(tickerPrices.symbol, symbol))
     .orderBy(desc(tickerPrices.date))
-    .limit(5)
     .all();
-  if (dbRows.length) {
-    const latestDate = dbRows[0].date;
-    const dbPrice = dbRows
-      .filter((r) => r.date === latestDate)
-      .sort((a, b) => (SOURCE_PRIORITY[b.source] ?? 0) - (SOURCE_PRIORITY[a.source] ?? 0))[0];
+  dbRows.sort(
+    (a, b) =>
+      (b.date > a.date ? 1 : b.date < a.date ? -1 : 0) ||
+      (SOURCE_PRIORITY[b.source] ?? 0) - (SOURCE_PRIORITY[a.source] ?? 0),
+  );
+  for (const dbPrice of dbRows) {
     if (respondConverted(dbPrice.price, dbPrice.currency, dbPrice.date, dbPrice.source)) return;
   }
 

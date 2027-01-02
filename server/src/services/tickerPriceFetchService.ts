@@ -8,7 +8,7 @@ import { db } from '../db/index.js';
 import { tickerPrices, trades, transactions } from '../db/schema.js';
 import { minorUnits } from '../utils/currencies.js';
 import { decimalToMinor } from '../utils/money.js';
-import { getBudgetSettings, updateBudgetSettings } from './mainAmountService.js';
+import { getBudgetSettings, todayIso, updateBudgetSettings } from './mainAmountService.js';
 import { readTextLimited, safeFetch } from './safeFetch.js';
 
 /** Default public EOD chart endpoint (Yahoo Finance v8 chart JSON) */
@@ -224,8 +224,10 @@ export async function refreshTickerPrices(onlySymbol?: string): Promise<{ update
           .where(and(eq(tickerPrices.symbol, symbol), eq(tickerPrices.source, 'api')))
           .get();
 
-        const fromDate =
+        const rawFromDate =
           !range?.minD || range.minD > earliestDate ? earliestDate : (range.maxD ?? earliestDate);
+        const today = todayIso();
+        const fromDate = rawFromDate > today ? today : rawFromDate;
         const fromMs = Date.parse(`${fromDate}T00:00:00Z`);
         // Subtract 5 days overlap so corrections/recent closes are always picked up
         const period1 = Math.max(0, Math.floor(fromMs / 1000) - 5 * 86400);

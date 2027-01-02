@@ -12,7 +12,12 @@ import { Agent, fetch, Headers, type RequestInit, type Response } from 'undici';
 // (custom DNS lookup on the connection agent), so DNS rebinding between the
 // check and the request can't bypass it.
 
-export class UnsafeUrlError extends Error {}
+export class UnsafeUrlError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'UnsafeUrlError';
+  }
+}
 
 /** Only globally routable unicast addresses are reachable (no loopback, private, link-local, reserved…). */
 export function isPublicAddress(address: string): boolean {

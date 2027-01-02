@@ -28,6 +28,18 @@ import {
   refreshMainAmounts,
 } from '../services/mainAmountService.js';
 import { isForeign } from '../utils/currencies.js';
+import {
+  heldSharesForSymbol,
+  isInvestmentType,
+  validateAccountSymbolPositions,
+} from '../services/holdingsService.js';
+import {
+  formatQuantityScaled,
+  normalizeQuantity,
+  parseQuantityScaled,
+  tradeCashValue,
+} from '../utils/decimal.js';
+import { tradeSchema, type TradeInput } from '../utils/tradeValidation.js';
 
 export const transactionsRouter = Router();
 
@@ -40,6 +52,11 @@ const cents = z.number().int().min(-1e13).max(1e13);
 // instead of creating a duplicate.
 const clientId = z.string().regex(/^[A-Za-z0-9_-]{16,64}$/);
 
+function computeTradeAmount(trade: TradeInput): number {
+  const gross = tradeCashValue(trade.quantity, trade.price) ?? 0;
+  return trade.tradeType === 'buy' ? -(gross + trade.fee) : gross - trade.fee;
+}
+
 const createSchema = z.object({
   id: clientId.optional(),
   accountId: id,
@@ -51,6 +68,7 @@ const createSchema = z.object({
   notes: z.string().max(5_000).nullable().optional(),
   /** A balance correction (reconciliation, "Update value"), left out of income and spending */
   adjustment: z.boolean().optional(),
+  trade: tradeSchema.optional(),
   splits: z
     .array(
       z.object({
@@ -64,7 +82,7 @@ const createSchema = z.object({
 });
 
 const updateSchema = createSchema
-  .omit({ id: true, splits: true, adjustment: true })
+  .omit({ id: true, splits: true, adjustment: true, trade: true })
   .extend({
     /**
      * What it cost in the budget's currency, typed in (from the card statement), for a
@@ -95,6 +113,7 @@ const importRowSchema = z.object({
   payeeName: z.string().max(500).nullable().optional(),
   notes: z.string().max(5_000).nullable().optional(),
   importedId: z.string().max(500),
+  trade: tradeSchema.optional(),
 });
 const importRowsSchema = z.array(importRowSchema).max(100_000);
 
@@ -203,9 +222,18 @@ transactionsRouter.get('/', (req, res) => {
     }
   }
 
+  const txIds = rows.map((r) => r.id);
+  const tradesMap = new Map<string, typeof trades.$inferSelect>();
+  for (let i = 0; i < txIds.length; i += 500) {
+    const chunk = txIds.slice(i, i + 500);
+    const tradeRows = db.select().from(trades).where(inArray(trades.transactionId, chunk)).all();
+    for (const t of tradeRows) tradesMap.set(t.transactionId, t);
+  }
+
   const result = rows.map((r) => ({
     ...r,
     ...(r.isParent === 1 ? { children: childrenMap.get(r.id) ?? [] } : {}),
+    ...(tradesMap.has(r.id) ? { trade: tradesMap.get(r.id)! } : {}),
   }));
 
   res.json(result);
@@ -228,7 +256,23 @@ function alreadyCreated(txId: string) {
     .from(transactions)
     .where(eq(transactions.parentTransactionId, txId))
     .all();
-  return children.length ? { ...row, children } : row;
+  const trade = db.select().from(trades).where(eq(trades.transactionId, txId)).get();
+  return {
+    ...row,
+    ...(children.length ? { children } : {}),
+    ...(trade ? { trade } : {}),
+  };
+}
+
+function nextTradeBaseMs(accountId: string): number {
+  const row = db
+    .select({ maxCreatedAt: sql<string | null>`max(${transactions.createdAt})` })
+    .from(transactions)
+    .where(eq(transactions.accountId, accountId))
+    .get();
+  const parsed = row?.maxCreatedAt ? Date.parse(row.maxCreatedAt) : NaN;
+  const minNext = Number.isFinite(parsed) ? parsed + 1 : 0;
+  return Math.max(Date.now(), minNext);
 }
 
 // POST /transactions — supports optional splits array
@@ -236,9 +280,86 @@ transactionsRouter.post('/', (req, res) => {
   const parsed = createSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
-  const { id: txId, payeeName, payeeId, splits, adjustment, ...rest } = parsed.data;
+  const { id: txId, payeeName, payeeId, splits, adjustment, trade, ...rest } = parsed.data;
   const existing = txId && alreadyCreated(txId);
   if (existing) return res.status(200).json(existing);
+
+  if (trade) {
+    if (splits?.length || adjustment) {
+      return res.status(400).json({ error: 'Trades cannot be splits or balance adjustments' });
+    }
+    const acct = db.select().from(accounts).where(eq(accounts.id, rest.accountId)).get();
+    if (!acct) return res.status(404).json({ error: 'Account not found' });
+    if (!isInvestmentType(acct.type)) {
+      return res.status(400).json({ error: 'Trades are only allowed on investment accounts' });
+    }
+    const normalizedQty = normalizeQuantity(trade.quantity)!;
+    const expectedAmount = computeTradeAmount(trade);
+    const finalAmount = rest.amount !== 0 ? rest.amount : expectedAmount;
+    if (trade.tradeType === 'buy' && finalAmount > 0) {
+      return res.status(400).json({ error: 'Buy trades must have a negative or zero cash impact' });
+    }
+    const tradeCreatedAt = new Date(nextTradeBaseMs(rest.accountId)).toISOString();
+    if (trade.tradeType === 'sell') {
+      const held = heldSharesForSymbol(rest.accountId, trade.symbol, rest.date);
+      const sellQty = parseQuantityScaled(normalizedQty)!;
+      if (sellQty > held) {
+        return res.status(400).json({
+          error: `Cannot sell ${normalizedQty} shares of ${trade.symbol}: only ${formatQuantityScaled(held)} held`,
+        });
+      }
+      const timelineErr = validateAccountSymbolPositions(rest.accountId, trade.symbol, {
+        extraTrades: [
+          {
+            transactionId: '__new__',
+            date: rest.date,
+            createdAt: tradeCreatedAt,
+            tradeType: 'sell',
+            quantity: normalizedQty,
+          },
+        ],
+      });
+      if (timelineErr) return res.status(400).json({ error: timelineErr });
+      if (finalAmount < 0) {
+        return res
+          .status(400)
+          .json({ error: 'Sell trades must have a positive or zero cash impact' });
+      }
+    }
+    const tradeLabel = trade.symbol;
+    const { transaction } = db.transaction(() => {
+      const inserted = insertNewTransaction(
+        {
+          accountId: rest.accountId,
+          date: rest.date,
+          amount: finalAmount,
+          payeeId: payeeId ?? null,
+          payeeName: payeeName ?? tradeLabel,
+          importedPayee: null,
+          notes: rest.notes ?? null,
+          categoryId: null,
+          importedId: null,
+          id: txId,
+          createdAt: tradeCreatedAt,
+        },
+        undefined,
+      );
+      const tradeRow = {
+        id: nanoid(),
+        transactionId: inserted.transaction.id,
+        tradeType: trade.tradeType,
+        symbol: trade.symbol,
+        assetType: trade.assetType ?? null,
+        quantity: normalizedQty,
+        price: trade.price,
+        fee: trade.fee,
+        createdAt: tradeCreatedAt,
+      };
+      db.insert(trades).values(tradeRow).run();
+      return { transaction: { ...inserted.transaction, trade: tradeRow } };
+    });
+    return res.status(201).json(transaction);
+  }
 
   if (splits && splits.length > 0) {
     const payee = resolvePayee(payeeName, payeeId);
@@ -509,13 +630,12 @@ transactionsRouter.post('/import/preview', (req, res) => {
   const importedIds = rows.map((r) => r.importedId);
   const existingSet = new Set<string | null>();
 
-  if (importedIds.length) {
+  for (let i = 0; i < importedIds.length; i += 500) {
+    const chunk = importedIds.slice(i, i + 500);
     const existing = db
       .select({ importedId: transactions.importedId })
       .from(transactions)
-      .where(
-        and(eq(transactions.accountId, accountId), inArray(transactions.importedId, importedIds)),
-      )
+      .where(and(eq(transactions.accountId, accountId), inArray(transactions.importedId, chunk)))
       .all();
     for (const e of existing) existingSet.add(e.importedId);
   }
@@ -531,15 +651,73 @@ transactionsRouter.post('/import/confirm', (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
   const { accountId, rows } = parsed.data;
-  if (!db.select({ id: accounts.id }).from(accounts).where(eq(accounts.id, accountId)).get()) {
+  const acct = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+  if (!acct) {
     return res.status(404).json({ error: 'Account not found' });
   }
+  if (rows.some((r) => r.trade) && !isInvestmentType(acct.type)) {
+    return res.status(400).json({ error: 'Trades can only be imported into investment accounts' });
+  }
+  // Validate trade rows (cash sign & chronological overselling) before inserting
+  const pendingTradesBySymbol = new Map<
+    string,
+    Array<{
+      transactionId: string;
+      date: string;
+      createdAt: string;
+      tradeType: 'buy' | 'sell';
+      quantity: string;
+    }>
+  >();
+  const seenImportedIds = new Set<string>();
+  const tradeCreatedAtByIndex = new Map<number, string>();
+  let nextMs = nextTradeBaseMs(accountId);
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (seenImportedIds.has(row.importedId)) continue;
+    seenImportedIds.add(row.importedId);
+    if (!row.trade) continue;
+    if (row.trade.tradeType === 'buy' && row.amount > 0) {
+      return res.status(400).json({ error: 'Buy trades must have a negative or zero cash impact' });
+    }
+    if (row.trade.tradeType === 'sell' && row.amount < 0) {
+      return res
+        .status(400)
+        .json({ error: 'Sell trades must have a positive or zero cash impact' });
+    }
+    const dup = db
+      .select({ id: transactions.id })
+      .from(transactions)
+      .where(
+        and(eq(transactions.accountId, accountId), eq(transactions.importedId, row.importedId)),
+      )
+      .get();
+    if (dup) continue;
+    const createdAt = new Date(nextMs++).toISOString();
+    tradeCreatedAtByIndex.set(i, createdAt);
+    const list = pendingTradesBySymbol.get(row.trade.symbol) ?? [];
+    list.push({
+      transactionId: `__import_${i}`,
+      date: row.date,
+      createdAt,
+      tradeType: row.trade.tradeType,
+      quantity: normalizeQuantity(row.trade.quantity)!,
+    });
+    pendingTradesBySymbol.set(row.trade.symbol, list);
+  }
+  for (const [symbol, extraTrades] of pendingTradesBySymbol) {
+    const err = validateAccountSymbolPositions(accountId, symbol, { extraTrades });
+    if (err) return res.status(400).json({ error: err });
+  }
+
   let imported = 0;
   const ruleOpts = { rules: loadRules(), ctx: buildRuleContext(), currencies: currencyContext() };
 
   // One transaction: all rows or none, and far faster than a commit per row
   db.transaction(() => {
-    for (const row of rows) {
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
       const dup = db
         .select()
         .from(transactions)
@@ -549,20 +727,38 @@ transactionsRouter.post('/import/confirm', (req, res) => {
         .get();
       if (dup) continue;
 
-      insertNewTransaction(
+      const defaultPayee = row.trade ? row.trade.symbol : null;
+      const tradeCreatedAt = tradeCreatedAtByIndex.get(i);
+      const inserted = insertNewTransaction(
         {
           accountId,
           date: row.date,
           amount: row.amount,
           payeeId: null,
-          payeeName: row.payeeName || null,
-          importedPayee: row.payeeName || null,
+          payeeName: row.payeeName || defaultPayee,
+          importedPayee: row.payeeName || defaultPayee,
           notes: row.notes ?? null,
           categoryId: null,
           importedId: row.importedId,
+          ...(tradeCreatedAt ? { createdAt: tradeCreatedAt } : {}),
         },
-        ruleOpts,
+        row.trade ? undefined : ruleOpts,
       );
+      if (row.trade) {
+        db.insert(trades)
+          .values({
+            id: nanoid(),
+            transactionId: inserted.transaction.id,
+            tradeType: row.trade.tradeType,
+            symbol: row.trade.symbol,
+            assetType: row.trade.assetType ?? null,
+            quantity: normalizeQuantity(row.trade.quantity)!,
+            price: row.trade.price,
+            fee: row.trade.fee,
+            createdAt: tradeCreatedAt ?? new Date().toISOString(),
+          })
+          .run();
+      }
       imported++;
     }
   });
@@ -574,6 +770,16 @@ transactionsRouter.post('/import/confirm', (req, res) => {
 // A split's parts and a transfer's other side are separate rows: keep them in step with
 // the row being edited, so budgets and both accounts agree on dates and amounts.
 transactionsRouter.put('/:id', (req, res) => {
+  if (
+    req.body &&
+    typeof req.body === 'object' &&
+    'trade' in req.body &&
+    req.body.trade !== undefined
+  ) {
+    return res
+      .status(400)
+      .json({ error: 'Use PUT /api/investments/transactions/:id/trade to update trade details' });
+  }
   const parsed = updateSchema.safeParse(req.body);
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
@@ -618,6 +824,45 @@ transactionsRouter.put('/:id', (req, res) => {
     const targetAcct = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
     if (targetAcct?.closedAt) {
       return res.status(400).json({ error: 'Cannot move transactions to a closed account' });
+    }
+  }
+  const existingTrade = db.select().from(trades).where(eq(trades.transactionId, existing.id)).get();
+  if (existingTrade) {
+    if (changes('accountId')) {
+      const targetAcct = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+      if (!targetAcct || !isInvestmentType(targetAcct.type)) {
+        return res.status(400).json({ error: 'Trades are only allowed in investment accounts' });
+      }
+    }
+    if (data.categoryId !== undefined && data.categoryId !== null) {
+      return res.status(400).json({ error: 'Trade transactions cannot have a category' });
+    }
+    const nextAmount = data.amount ?? existing.amount;
+    if (existingTrade.tradeType === 'buy' && nextAmount > 0) {
+      return res.status(400).json({ error: 'Buy trades must have a negative or zero cash impact' });
+    }
+    if (existingTrade.tradeType === 'sell' && nextAmount < 0) {
+      return res
+        .status(400)
+        .json({ error: 'Sell trades must have a positive or zero cash impact' });
+    }
+    if (changes('date') || changes('accountId')) {
+      if (changes('accountId') && existingTrade.tradeType === 'buy') {
+        const srcErr = validateAccountSymbolPositions(existing.accountId, existingTrade.symbol, {
+          excludeTxId: existing.id,
+        });
+        if (srcErr) return res.status(400).json({ error: srcErr });
+      }
+      const targetErr = validateAccountSymbolPositions(accountId, existingTrade.symbol, {
+        overrideTx: {
+          transactionId: existing.id,
+          date: data.date ?? existing.date,
+          createdAt: existing.createdAt,
+          tradeType: existingTrade.tradeType as 'buy' | 'sell',
+          quantity: existingTrade.quantity,
+        },
+      });
+      if (targetErr) return res.status(400).json({ error: targetErr });
     }
   }
   if (
@@ -682,7 +927,7 @@ transactionsRouter.put('/:id', (req, res) => {
   const moved = changes('amount') || changes('date') || changes('accountId');
   refreshMainAmounts([existing.id], { keepManual: mainAmount !== undefined || !moved });
   const updated = db.select().from(transactions).where(eq(transactions.id, req.params.id)).get();
-  res.json(updated);
+  res.json(updated ? { ...updated, ...(existingTrade ? { trade: existingTrade } : {}) } : updated);
 });
 
 // DELETE /transactions/:id — handles transfer unlinking and split cascade
@@ -691,6 +936,14 @@ transactionsRouter.delete('/:id', (req, res) => {
   if (!existing) return res.status(404).json({ error: 'Not found' });
   if (existing.reconciled === 1)
     return res.status(403).json({ error: 'Cannot modify a reconciled transaction' });
+
+  const existingTrade = db.select().from(trades).where(eq(trades.transactionId, existing.id)).get();
+  if (existingTrade && existingTrade.tradeType === 'buy') {
+    const err = validateAccountSymbolPositions(existing.accountId, existingTrade.symbol, {
+      excludeTxId: existing.id,
+    });
+    if (err) return res.status(400).json({ error: err });
+  }
 
   deleteTransactionRow(existing);
   res.status(204).send();

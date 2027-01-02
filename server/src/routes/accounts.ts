@@ -1,12 +1,17 @@
 import { Router } from 'express';
 import { db } from '../db/index.js';
-import { accounts, transactions } from '../db/schema.js';
+import { accounts, trades, transactions } from '../db/schema.js';
 import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { z } from 'zod';
 import { logoSchema } from '../utils/logo.js';
 import { accountTypeSchema, defaultOffBudget } from '../utils/accountTypes.js';
 import { accountTransactionSum, inAccountBalance } from '../services/balances.js';
+import {
+  accountHoldingsValue,
+  allInvestmentHoldingsValues,
+  isInvestmentType,
+} from '../services/holdingsService.js';
 import {
   bookedValue,
   budgetCurrency,
@@ -48,6 +53,7 @@ const updateSchema = z.object(fields).partial().extend({
   logo: logoSchema.optional(),
   // Reopens a closed account (undo of "Close account"); closing is DELETE
   closedAt: z.null().optional(),
+  confirmUnlinkTrades: z.boolean().optional(),
 });
 
 /**
@@ -56,19 +62,31 @@ const updateSchema = z.object(fields).partial().extend({
  */
 function shown(
   account: typeof accounts.$inferSelect,
-  balance: number,
+  cashBalance: number,
+  holdingsValue: number,
   hasTransactions: boolean,
   ctx: CurrencyContext,
 ) {
+  const balance = cashBalance + holdingsValue;
   const currency = account.currency ?? ctx.budget;
   const value = valueToday(balance, currency, ctx);
   // In another currency: how much more (or less) it's worth today than it was counted as
   let currencyDifference: number | null = null;
-  if (value.rateDate && value.mainBalance !== null) {
+  const cashValue = holdingsValue === 0 ? value : valueToday(cashBalance, currency, ctx);
+  if (cashValue.rateDate && cashValue.mainBalance !== null) {
     const booked = bookedValue(account, ctx);
-    currencyDifference = booked === null ? null : value.mainBalance - booked;
+    currencyDifference = booked === null ? null : cashValue.mainBalance - booked;
   }
-  return { ...account, currency, balance, hasTransactions, ...value, currencyDifference };
+  return {
+    ...account,
+    currency,
+    cashBalance,
+    holdingsValue,
+    balance,
+    hasTransactions,
+    ...value,
+    currencyDifference,
+  };
 }
 
 function withBalance(account: typeof accounts.$inferSelect) {
@@ -78,7 +96,10 @@ function withBalance(account: typeof accounts.$inferSelect) {
     .from(transactions)
     .where(eq(transactions.accountId, account.id))
     .get();
-  return shown(account, account.startingBalance + sum, any, currencyContext());
+  const holdingsValue = isInvestmentType(account.type)
+    ? accountHoldingsValue(account.id, undefined, { includeFutureTrades: true })
+    : 0;
+  return shown(account, account.startingBalance + sum, holdingsValue, any, currencyContext());
 }
 
 const storedCurrency = currencyToStore;
@@ -104,10 +125,17 @@ accountsRouter.get('/', (_req, res) => {
     .all();
 
   const sumMap = new Map(sums.map((s) => [s.accountId, s]));
+  const holdingsMap = allInvestmentHoldingsValues(undefined, { includeFutureTrades: true });
   const ctx = currencyContext();
   res.json(
     rows.map((a) => ({
-      ...shown(a, a.startingBalance + (sumMap.get(a.id)?.sum ?? 0), sumMap.has(a.id), ctx),
+      ...shown(
+        a,
+        a.startingBalance + (sumMap.get(a.id)?.sum ?? 0),
+        isInvestmentType(a.type) ? (holdingsMap.get(a.id) ?? 0) : 0,
+        sumMap.has(a.id),
+        ctx,
+      ),
       transactionCount: sumMap.get(a.id)?.count ?? 0,
     })),
   );
@@ -117,6 +145,7 @@ accountsRouter.get('/balances-ago', (_req, res) => {
   const oneMonthAgo = new Date();
   oneMonthAgo.setMonth(oneMonthAgo.getMonth() - 1);
   const cutoff = oneMonthAgo.toISOString().slice(0, 10);
+  const cutoffInclusive = new Date(oneMonthAgo.getTime() - 86_400_000).toISOString().slice(0, 10);
 
   const rows = db.select().from(accounts).where(isNull(accounts.closedAt)).all();
   const sums = db
@@ -130,9 +159,12 @@ accountsRouter.get('/balances-ago', (_req, res) => {
     .all();
 
   const sumMap = Object.fromEntries(sums.map((s) => [s.accountId, s.sum]));
+  const holdingsAgoMap = allInvestmentHoldingsValues(cutoffInclusive);
   const result: Record<string, number> = {};
   for (const a of rows) {
-    result[a.id] = a.startingBalance + (sumMap[a.id] ?? 0);
+    const cash = a.startingBalance + (sumMap[a.id] ?? 0);
+    const holdings = isInvestmentType(a.type) ? (holdingsAgoMap.get(a.id) ?? 0) : 0;
+    result[a.id] = cash + holdings;
   }
   res.json(result);
 });
@@ -249,7 +281,7 @@ accountsRouter.put('/:id', (req, res) => {
   const existing = db.select().from(accounts).where(eq(accounts.id, req.params.id)).get();
   if (!existing) return res.status(404).json({ error: 'Not found' });
 
-  const data = { ...parsed.data };
+  const { confirmUnlinkTrades, ...data } = parsed.data;
   if (data.currency !== undefined) {
     const budget = budgetCurrency();
     const before = existing.currency ?? budget;
@@ -271,8 +303,35 @@ accountsRouter.put('/:id', (req, res) => {
     data.currency = storedCurrency(data.currency);
   }
 
-  if (Object.keys(data).length) {
-    db.update(accounts).set(data).where(eq(accounts.id, req.params.id)).run();
+  let tradeIdsToUnlink: string[] = [];
+  if (data.type !== undefined && isInvestmentType(existing.type) && !isInvestmentType(data.type)) {
+    tradeIdsToUnlink = db
+      .select({ id: trades.id })
+      .from(trades)
+      .innerJoin(transactions, eq(trades.transactionId, transactions.id))
+      .where(eq(transactions.accountId, existing.id))
+      .all()
+      .map((r) => r.id);
+    if (tradeIdsToUnlink.length > 0 && !confirmUnlinkTrades) {
+      return res.status(409).json({
+        error: `Account has ${tradeIdsToUnlink.length} recorded trade(s). Confirm unlinking them to change the account type.`,
+        code: 'ACCOUNT_HAS_TRADES',
+        tradeCount: tradeIdsToUnlink.length,
+      });
+    }
+  }
+
+  if (Object.keys(data).length || tradeIdsToUnlink.length > 0) {
+    db.transaction((tx) => {
+      for (let i = 0; i < tradeIdsToUnlink.length; i += 500) {
+        tx.delete(trades)
+          .where(inArray(trades.id, tradeIdsToUnlink.slice(i, i + 500)))
+          .run();
+      }
+      if (Object.keys(data).length) {
+        tx.update(accounts).set(data).where(eq(accounts.id, req.params.id)).run();
+      }
+    });
   }
   const updated = db.select().from(accounts).where(eq(accounts.id, req.params.id)).get()!;
   res.json(withBalance(updated));

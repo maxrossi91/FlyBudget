@@ -21,6 +21,11 @@ const COLUMN_ROLES = [
   'outflow',
   'direction',
   'notes',
+  'action',
+  'symbol',
+  'quantity',
+  'price',
+  'fee',
   'skip',
 ] as const;
 

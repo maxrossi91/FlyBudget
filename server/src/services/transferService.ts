@@ -1,7 +1,7 @@
-import { and, eq, inArray, isNull, ne } from 'drizzle-orm';
+import { and, eq, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { nanoid } from 'nanoid';
 import { db } from '../db/index.js';
-import { accounts, transactions, transferMatchDismissals } from '../db/schema.js';
+import { accounts, trades, transactions, transferMatchDismissals } from '../db/schema.js';
 import { restoreBankPayee } from './transactionHelpers.js';
 import {
   accountCurrency,
@@ -75,6 +75,7 @@ const eligible = and(
   eq(transactions.isAdjustment, 0),
   ne(transactions.amount, 0),
   isNull(accounts.closedAt),
+  sql`not exists (select 1 from trades where trades.transaction_id = ${transactions.id})`,
 );
 
 function loadCandidates(accountId?: string): TransferCandidate[] {
@@ -117,6 +118,8 @@ function ineligibleReason(row: TransactionRow): string | null {
   if (row.isParent === 1 || row.parentTransactionId)
     return "A split transaction can't be a transfer";
   if (row.isAdjustment === 1) return "A balance correction can't be a transfer";
+  if (db.select({ id: trades.id }).from(trades).where(eq(trades.transactionId, row.id)).get())
+    return "A trade transaction can't be a transfer";
   if (row.amount === 0) return 'A transfer needs an amount';
   return null;
 }

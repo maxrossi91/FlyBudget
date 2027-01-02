@@ -9,6 +9,10 @@ import { isMonth, isRealDate } from '../utils/validation.js';
 import { inAccountBalance, isIncomeOrSpending, mainAmount } from '../services/balances.js';
 import { currencyContext, todayIso, valueToday } from '../services/mainAmountService.js';
 import { isForeign } from '../utils/currencies.js';
+import {
+  investmentHoldingsTimelineForPeriods,
+  isInvestmentType,
+} from '../services/holdingsService.js';
 
 export const reportsRouter = Router();
 
@@ -152,19 +156,36 @@ reportsRouter.get('/net-worth', (req, res) => {
   // net worth is what everything is worth then, not what it cost
   const ctx = currencyContext();
   const today = todayIso();
-  const result = periods.map((period) => {
+  const effectiveDates = periods.map((period) => {
+    const asOf = isDaily ? period : monthEnd(period);
+    return asOf < today ? asOf : today;
+  });
+  const holdingsByPeriod = investmentHoldingsTimelineForPeriods(
+    periods.map((period, idx) => ({
+      key: period,
+      positionDate: isDaily ? period : monthEnd(period),
+      priceDate: effectiveDates[idx],
+    })),
+    ctx,
+  );
+
+  const result = periods.map((period, idx) => {
     let assets = 0,
       liabilities = 0;
     const unconverted = new Set<string>();
-    const asOf = isDaily ? period : monthEnd(period);
+    const effectiveAsOf = effectiveDates[idx];
+    const holdingsForDate = holdingsByPeriod.get(period);
     for (const c of cursors) {
       while (c.next < c.entries.length && c.entries[c.next].period <= period) {
         c.balance += c.entries[c.next++].total;
       }
       let balance = c.balance;
+      if (isInvestmentType(c.acct.type)) {
+        balance += holdingsForDate?.get(c.acct.id) ?? 0;
+      }
       const currency = c.acct.currency ?? ctx.budget;
       if (isForeign(currency, ctx.budget)) {
-        const value = valueToday(balance, currency, ctx, asOf < today ? asOf : today);
+        const value = valueToday(balance, currency, ctx, effectiveAsOf);
         if (value.mainBalance === null) {
           if (balance !== 0) unconverted.add(currency!);
           continue;

@@ -361,7 +361,13 @@ export function ImportModal({ isOpen, onClose, accountId }: Props) {
       const idx = roles.indexOf(role);
       return idx === -1 ? [] : rawRows.map((row) => row[idx] ?? '');
     };
-    const amounts = [...column('amount'), ...column('inflow'), ...column('outflow')];
+    const amounts = [
+      ...column('amount'),
+      ...column('inflow'),
+      ...column('outflow'),
+      ...column('price'),
+      ...column('fee'),
+    ];
     return {
       dateFormat: detectDateFormat(column('date')),
       numberFormat: detectNumberFormat(amounts),
@@ -513,6 +519,8 @@ export function ImportModal({ isOpen, onClose, accountId }: Props) {
     else setStep(statements.length > 1 ? 'statement' : 'upload');
   }
 
+  const hasTrades = previewRows.some((r) => !!r.trade);
+
   const roleOptions: { value: ColumnRole; label: string }[] = [
     { value: 'date', label: 'Date' },
     { value: 'payee', label: 'Payee' },
@@ -520,6 +528,11 @@ export function ImportModal({ isOpen, onClose, accountId }: Props) {
     { value: 'inflow', label: 'Inflow' },
     { value: 'outflow', label: 'Outflow' },
     { value: 'direction', label: 'Direction (in/out)' },
+    { value: 'action', label: 'Action (Buy/Sell/Div)' },
+    { value: 'symbol', label: 'Ticker / Symbol' },
+    { value: 'quantity', label: 'Shares / Quantity' },
+    { value: 'price', label: 'Price per share' },
+    { value: 'fee', label: 'Fee / Commission' },
     { value: 'notes', label: 'Notes' },
     { value: 'skip', label: 'Skip' },
   ];
@@ -850,9 +863,19 @@ export function ImportModal({ isOpen, onClose, accountId }: Props) {
                   <th className="px-2 py-1.5 text-left text-xs font-medium text-text-tertiary">
                     Date
                   </th>
+                  {hasTrades && (
+                    <th className="px-2 py-1.5 text-left text-xs font-medium text-text-tertiary">
+                      Type
+                    </th>
+                  )}
                   <th className="px-2 py-1.5 text-left text-xs font-medium text-text-tertiary">
                     Payee
                   </th>
+                  {hasTrades && (
+                    <th className="px-2 py-1.5 text-right text-xs font-medium text-text-tertiary">
+                      Shares
+                    </th>
+                  )}
                   <th className="px-2 py-1.5 text-right text-xs font-medium text-text-tertiary">
                     Amount
                   </th>
@@ -874,6 +897,25 @@ export function ImportModal({ isOpen, onClose, accountId }: Props) {
                       />
                     </td>
                     <td className="px-2 py-1.5 text-xs text-text-secondary">{row.date}</td>
+                    {hasTrades && (
+                      <td className="px-2 py-1.5 text-xs">
+                        {row.trade ? (
+                          <span
+                            className={`px-1.5 py-0.5 rounded font-semibold uppercase text-[10px] ${
+                              row.trade.tradeType === 'buy'
+                                ? 'bg-brand-50 text-brand-700'
+                                : 'bg-positive-bg text-positive'
+                            }`}
+                          >
+                            {row.trade.tradeType} {row.trade.symbol}
+                          </span>
+                        ) : (
+                          <span className="px-1.5 py-0.5 rounded bg-bg-subtle text-text-tertiary text-[10px]">
+                            Cash
+                          </span>
+                        )}
+                      </td>
+                    )}
                     <td className="px-2 py-1.5 text-xs text-text flex items-center gap-1">
                       {row.payeeName ?? '—'}
                       {row.isDuplicate && (
@@ -882,6 +924,11 @@ export function ImportModal({ isOpen, onClose, accountId }: Props) {
                         </span>
                       )}
                     </td>
+                    {hasTrades && (
+                      <td className="px-2 py-1.5 text-xs text-right tabular-nums text-text-secondary">
+                        {row.trade ? row.trade.quantity : '—'}
+                      </td>
+                    )}
                     <td
                       className={`px-2 py-1.5 text-xs text-right tabular-nums ${row.amount < 0 ? 'text-text' : 'text-positive'}`}
                     >

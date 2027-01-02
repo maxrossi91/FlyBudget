@@ -635,3 +635,107 @@ describe('generateImportId', () => {
     );
   });
 });
+
+describe('mixed investment CSV import', () => {
+  it('parses mixed Buy, Sell, Dividend, and Interest entries from one CSV', () => {
+    const rawRows = [
+      ['2026-01-10', 'Buy', 'AAPL', '2.5', '150.00', '5.00', '-380.00'],
+      ['2026-01-20', 'Sell', 'AAPL', '0.5', '160.00', '0', '80.00'],
+      ['2026-02-01', 'Dividend', 'AAPL', '', '', '', '12.50'],
+      ['2026-02-15', 'Interest', '', '', '', '', '4.25'],
+    ];
+    const roles: ColumnRole[] = ['date', 'action', 'symbol', 'quantity', 'price', 'fee', 'amount'];
+    const built = buildImportRows(rawRows, roles);
+    expect(typeof built).not.toBe('string');
+    if (typeof built === 'string') return;
+    expect(built.skipped).toHaveLength(0);
+    expect(built.rows).toHaveLength(4);
+    expect(built.rows[0]).toMatchObject({
+      date: '2026-01-10',
+      amount: -38000,
+      trade: { tradeType: 'buy', symbol: 'AAPL', quantity: '2.5', price: 15000, fee: 500 },
+    });
+    expect(built.rows[1]).toMatchObject({
+      date: '2026-01-20',
+      amount: 8000,
+      trade: { tradeType: 'sell', symbol: 'AAPL', quantity: '0.5', price: 16000, fee: 0 },
+    });
+    expect(built.rows[2]).toMatchObject({
+      date: '2026-02-01',
+      amount: 1250,
+      payeeName: 'Dividend (AAPL)',
+    });
+    expect(built.rows[2].trade).toBeUndefined();
+    expect(built.rows[3]).toMatchObject({
+      date: '2026-02-15',
+      amount: 425,
+      payeeName: 'Interest',
+    });
+  });
+
+  it('handles comma-decimal trade CSVs without amount, fee-adjusted unitPrice, and skips invalid cells', () => {
+    const rawRows = [
+      // Valid comma-decimal buy without amount column
+      ['2026-01-10', 'Buy', 'VTI', '2,5', '250,00', '5,00', ''],
+      // Malformed quantity grouping in comma mode ("1,234.56" -> invalid)
+      ['2026-01-11', 'Buy', 'VTI', '1,234.56', '250,00', '0', ''],
+      // Unreadable price cell -> skipped (not zeroed)
+      ['2026-01-12', 'Buy', 'VTI', '1', 'N/A', '0', ''],
+      // Unreadable fee cell -> skipped (not zeroed)
+      ['2026-01-13', 'Buy', 'VTI', '1', '250,00', 'BAD', ''],
+      // Missing action and missing amount -> skipped (not defaulted to sell)
+      ['2026-01-14', '', 'VTI', '1', '250,00', '0', ''],
+      // Back-computes unitPrice from amount accounting for fee
+      ['2026-01-15', 'Buy', 'AAPL', '10', '', '5,00', '-1005,00'],
+    ];
+    const roles: ColumnRole[] = ['date', 'action', 'symbol', 'quantity', 'price', 'fee', 'amount'];
+    const built = buildImportRows(rawRows, roles, { numberFormat: 'comma' });
+    expect(typeof built).not.toBe('string');
+    if (typeof built === 'string') return;
+    expect(built.rows).toHaveLength(2);
+    expect(built.skipped).toHaveLength(4);
+    expect(built.rows[0]).toMatchObject({
+      amount: -63000,
+      trade: { tradeType: 'buy', symbol: 'VTI', quantity: '2.5', price: 25000, fee: 500 },
+    });
+    expect(built.rows[1]).toMatchObject({
+      amount: -100500,
+      trade: { tradeType: 'buy', symbol: 'AAPL', quantity: '10', price: 10000, fee: 500 },
+    });
+  });
+
+  it('satisfies row-count and server-schema invariants for arbitrary mixed trade rows (property-based)', () => {
+    const roles: ColumnRole[] = ['date', 'action', 'symbol', 'quantity', 'price', 'fee', 'amount'];
+    const arbRow = fc.tuple(
+      fc.constantFrom('2026-05-01', '2026-05-15', 'bad-date'),
+      fc.constantFrom('Buy', 'Sell', 'Dividend', 'Interest', ''),
+      fc.constantFrom('AAPL', 'VTI', 'bad$sym', ''),
+      fc.constantFrom('1', '2.5', '0', '1,2', 'abc', ''),
+      fc.constantFrom('100.00', '0.00', 'N/A', ''),
+      fc.constantFrom('5.00', '0', 'bad', ''),
+      fc.constantFrom('-255.00', '100.00', '0', 'N/A', ''),
+    );
+    fc.assert(
+      fc.property(fc.array(arbRow, { maxLength: 20 }), (rawRows) => {
+        const built = buildImportRows(rawRows, roles, { numberFormat: 'dot' });
+        expect(typeof built).not.toBe('string');
+        if (typeof built === 'string') return;
+        expect(built.rows.length + built.skipped.length).toBe(rawRows.length);
+        for (const row of built.rows) {
+          expect(row.amount).not.toBe(0);
+          expect(Math.abs(row.amount)).toBeLessThanOrEqual(1e13);
+          if (row.trade) {
+            if (row.trade.tradeType === 'buy') expect(row.amount).toBeLessThan(0);
+            else expect(row.amount).toBeGreaterThan(0);
+            expect(row.trade.symbol).toMatch(/^[A-Z0-9.-]{1,20}$/);
+            expect(Number(row.trade.quantity)).toBeGreaterThan(0);
+            expect(row.trade.price).toBeGreaterThanOrEqual(0);
+            expect(row.trade.price).toBeLessThanOrEqual(1e13);
+            expect(row.trade.fee).toBeGreaterThanOrEqual(0);
+          }
+        }
+      }),
+      { numRuns: 100 },
+    );
+  });
+});

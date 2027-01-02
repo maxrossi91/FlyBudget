@@ -445,10 +445,132 @@ const COLUMN_HINTS: Record<string, ColumnRole> = {
   'credit/debit': 'direction',
   'soll/haben': 'direction', // German
   's/h': 'direction',
+  // Investment / broker CSV columns
+  action: 'action',
+  activity: 'action',
+  type: 'action',
+  'transaction type': 'action',
+  symbol: 'symbol',
+  ticker: 'symbol',
+  instrument: 'symbol',
+  quantity: 'quantity',
+  shares: 'quantity',
+  qty: 'quantity',
+  units: 'quantity',
+  'no. of shares': 'quantity',
+  price: 'price',
+  'unit price': 'price',
+  'share price': 'price',
+  'price / share': 'price',
+  fee: 'fee',
+  fees: 'fee',
+  commission: 'fee',
 };
 
 export type ColumnRole =
-  'date' | 'payee' | 'amount' | 'inflow' | 'outflow' | 'direction' | 'notes' | 'skip';
+  | 'date'
+  | 'payee'
+  | 'amount'
+  | 'inflow'
+  | 'outflow'
+  | 'direction'
+  | 'notes'
+  | 'action'
+  | 'symbol'
+  | 'quantity'
+  | 'price'
+  | 'fee'
+  | 'skip';
+
+const TRADE_BUY_WORDS = new Set([
+  'buy',
+  'bought',
+  'market buy',
+  'limit buy',
+  'purchase',
+  'reinvest',
+  'dividend reinvestment',
+  'buy to open',
+]);
+const TRADE_SELL_WORDS = new Set(['sell', 'sold', 'market sell', 'limit sell', 'sell to close']);
+const CASH_ACTION_WORDS = new Set([
+  'dividend',
+  'div',
+  'qualified dividend',
+  'ordinary dividend',
+  'interest',
+  'int',
+  'deposit',
+  'withdrawal',
+  'transfer',
+  'fee',
+  'tax',
+  'withholding',
+  'cash',
+  'credit',
+  'debit',
+  'distribution',
+]);
+
+export function readTradeAction(raw: string | undefined): 'buy' | 'sell' | 'cash' | null {
+  const v = (raw ?? '').trim().toLowerCase();
+  if (!v) return null;
+  if (TRADE_BUY_WORDS.has(v)) return 'buy';
+  if (TRADE_SELL_WORDS.has(v)) return 'sell';
+  if (CASH_ACTION_WORDS.has(v)) return 'cash';
+  if (v.includes('buy')) return 'buy';
+  if (v.includes('sell')) return 'sell';
+  if (
+    v.includes('dividend') ||
+    v.includes('interest') ||
+    v.includes('deposit') ||
+    v.includes('withdraw') ||
+    v.includes('transfer') ||
+    v.includes('fee') ||
+    v.includes('tax')
+  ) {
+    return 'cash';
+  }
+  return null;
+}
+
+const QUANTITY_SCALE = 100_000_000n;
+const HALF_QUANTITY_SCALE = 50_000_000n;
+const MAX_QUANTITY_SCALED = 999_999_999_999n * QUANTITY_SCALE + 99_999_999n;
+
+function parseImportQuantity(raw: string | undefined, numberFormat: NumberFormat): string | null {
+  const s = (raw ?? '').trim();
+  if (!s) return null;
+  const intPattern =
+    numberFormat === 'comma'
+      ? /^(\d+|\d{1,3}(?:\.\d{3})*)(?:,(\d{1,8}))?$/
+      : /^(\d+|\d{1,3}(?:,\d{3})*)(?:\.(\d{1,8}))?$/;
+  const m = intPattern.exec(s);
+  if (!m) return null;
+  const intPart = m[1].replace(/[.,]/g, '');
+  if (intPart.length > 12) return null;
+  const fracPart = m[2] ?? '';
+  const scaled = BigInt(intPart) * QUANTITY_SCALE + BigInt(fracPart.padEnd(8, '0'));
+  if (scaled <= 0n || scaled > MAX_QUANTITY_SCALED) return null;
+  const trimmedFrac = fracPart.replace(/0+$/, '');
+  const whole = BigInt(intPart).toString();
+  return trimmedFrac ? `${whole}.${trimmedFrac}` : whole;
+}
+
+function quantityToScaledBigInt(normalized: string): bigint {
+  const [intPart, fracPart = ''] = normalized.split('.');
+  return BigInt(intPart) * QUANTITY_SCALE + BigInt(fracPart.padEnd(8, '0'));
+}
+
+function multiplyScaledByMinor(qtyScaled: bigint, minorPrice: number): number {
+  const product = qtyScaled * BigInt(minorPrice);
+  return Number((product + HALF_QUANTITY_SCALE) / QUANTITY_SCALE);
+}
+
+function divRoundBigInt(numerator: bigint, denominator: bigint): bigint {
+  if (numerator >= 0n) return (numerator + denominator / 2n) / denominator;
+  return -((-numerator + denominator / 2n) / denominator);
+}
 
 // What banks write in a direction column, lowercased and without dots
 const MONEY_OUT = new Set(['af', 'debit', 'dbit', 'd', 'dr', 'db', 'soll', 's', 'out']);
@@ -552,7 +674,7 @@ function isRealDate(value: string): boolean {
 /** A file row left out of an import: `row` counts data rows from 1, `value` is the cell text */
 export interface SkippedRow {
   row: number;
-  field: 'date' | 'amount' | 'direction';
+  field: 'date' | 'amount' | 'direction' | 'trade';
   value: string;
 }
 
@@ -582,9 +704,15 @@ export function buildImportRows(
   const outflowIdx = roles.indexOf('outflow');
   const notesIdx = roles.indexOf('notes');
   const directionIdx = roles.indexOf('direction');
+  const actionIdx = roles.indexOf('action');
+  const symbolIdx = roles.indexOf('symbol');
+  const quantityIdx = roles.indexOf('quantity');
+  const priceIdx = roles.indexOf('price');
+  const feeIdx = roles.indexOf('fee');
 
+  const hasTradePricing = quantityIdx !== -1 && priceIdx !== -1;
   if (dateIdx === -1) return 'Date column is required';
-  if (amountIdx === -1 && inflowIdx === -1 && outflowIdx === -1) {
+  if (amountIdx === -1 && inflowIdx === -1 && outflowIdx === -1 && !hasTradePricing) {
     return 'At least one amount column is required';
   }
 
@@ -607,14 +735,29 @@ export function buildImportRows(
       return;
     }
 
-    let amount: number | null;
+    const rawAction = actionIdx !== -1 ? raw[actionIdx]?.trim() : undefined;
+    const rawSymbol = symbolIdx !== -1 ? raw[symbolIdx]?.trim().toUpperCase() : '';
+    const parsedQty =
+      quantityIdx !== -1 ? parseImportQuantity(raw[quantityIdx], numberFormat) : null;
+
+    const hasAmountCol = amountIdx !== -1 || inflowIdx !== -1 || outflowIdx !== -1;
+    let amount: number | null = null;
     if (amountIdx !== -1) {
       amount = cellAmount(amountIdx, raw);
-    } else {
+    } else if (inflowIdx !== -1 || outflowIdx !== -1) {
       // Some banks write debits in the outflow column as negative numbers
       const inf = sideAmount(inflowIdx, raw);
       const out = sideAmount(outflowIdx, raw);
       amount = inf === null || out === null ? null : inf !== 0 ? Math.abs(inf) : -Math.abs(out);
+    }
+    if (hasAmountCol && amount === null) {
+      const cells = amountIdx !== -1 ? [amountIdx] : [inflowIdx, outflowIdx];
+      const value = cells
+        .map((idx) => (idx !== -1 ? (raw[idx] ?? '') : ''))
+        .filter(Boolean)
+        .join(' / ');
+      skipped.push({ row: i + 1, field: 'amount', value });
+      return;
     }
     if (amount !== null && directionIdx !== -1) {
       // Banks like ING write every amount as positive and the direction beside it
@@ -625,6 +768,101 @@ export function buildImportRows(
       }
       amount = direction === 'out' ? -Math.abs(amount) : Math.abs(amount);
     }
+
+    // Determine whether this row is a buy/sell trade or a cash entry (dividend, interest, transfer)
+    let actionKind: 'buy' | 'sell' | 'cash' | null = 'cash';
+    if (actionIdx !== -1) {
+      const classified = readTradeAction(rawAction);
+      if (classified) {
+        actionKind = classified;
+      } else if (rawSymbol && parsedQty) {
+        actionKind = amount !== null && amount !== 0 ? (amount < 0 ? 'buy' : 'sell') : null;
+      } else {
+        actionKind = 'cash';
+      }
+    } else if (rawSymbol && parsedQty) {
+      actionKind = amount !== null && amount !== 0 ? (amount < 0 ? 'buy' : 'sell') : null;
+    }
+
+    if (actionKind === null) {
+      skipped.push({
+        row: i + 1,
+        field: 'trade',
+        value: [rawAction, rawSymbol, raw[quantityIdx] ?? ''].filter(Boolean).join(' '),
+      });
+      return;
+    }
+
+    const rawFee = feeIdx !== -1 ? cellAmount(feeIdx, raw) : 0;
+    if (actionKind !== 'cash' && rawFee === null) {
+      skipped.push({ row: i + 1, field: 'trade', value: raw[feeIdx] ?? '' });
+      return;
+    }
+    const feeCents = Math.abs(rawFee ?? 0);
+
+    if (actionKind === 'buy' || actionKind === 'sell') {
+      if (!rawSymbol || !/^[A-Z0-9.-]{1,20}$/.test(rawSymbol) || !parsedQty) {
+        skipped.push({
+          row: i + 1,
+          field: 'trade',
+          value: [rawAction, rawSymbol, raw[quantityIdx] ?? ''].filter(Boolean).join(' '),
+        });
+        return;
+      }
+      const rawPrice = priceIdx !== -1 ? cellAmount(priceIdx, raw) : 0;
+      if (rawPrice === null) {
+        skipped.push({ row: i + 1, field: 'trade', value: raw[priceIdx] ?? '' });
+        return;
+      }
+      const qtyScaled = quantityToScaledBigInt(parsedQty);
+      let unitPrice = Math.abs(rawPrice);
+      if (amount === null || amount === 0) {
+        const gross = multiplyScaledByMinor(qtyScaled, unitPrice);
+        amount = actionKind === 'buy' ? -(gross + feeCents) : gross - feeCents;
+      } else {
+        amount = actionKind === 'buy' ? -Math.abs(amount) : Math.abs(amount);
+        if (unitPrice === 0 && qtyScaled > 0n) {
+          const grossTarget =
+            actionKind === 'buy'
+              ? Math.max(0, Math.abs(amount) - feeCents)
+              : Math.abs(amount) + feeCents;
+          unitPrice = Number(divRoundBigInt(BigInt(grossTarget) * QUANTITY_SCALE, qtyScaled));
+        }
+      }
+      if (
+        !amount ||
+        (actionKind === 'sell' && amount < 0) ||
+        Math.abs(amount) > MAX_IMPORT_CENTS ||
+        unitPrice > MAX_IMPORT_CENTS ||
+        feeCents > MAX_IMPORT_CENTS
+      ) {
+        skipped.push({ row: i + 1, field: 'amount', value: String(amount || '') });
+        return;
+      }
+      const payeeName = (payeeIdx !== -1 ? raw[payeeIdx]?.slice(0, 500) : '') || rawSymbol;
+      const notes = notesIdx !== -1 ? raw[notesIdx]?.slice(0, 5000) || null : null;
+      const sig = `${payeeName}|${actionKind}|${rawSymbol}|${parsedQty}`;
+      const key = generateImportId(date, amount, sig);
+      const occurrence = (seen.get(key) ?? 0) + 1;
+      seen.set(key, occurrence);
+      const importedId = generateImportId(date, amount, sig, occurrence);
+      rows.push({
+        date,
+        amount,
+        payeeName,
+        notes,
+        importedId,
+        trade: {
+          tradeType: actionKind,
+          symbol: rawSymbol,
+          quantity: parsedQty,
+          price: unitPrice,
+          fee: feeCents,
+        },
+      });
+      return;
+    }
+
     if (!amount) {
       const cells = amountIdx !== -1 ? [amountIdx] : [inflowIdx, outflowIdx];
       const value = cells
@@ -636,7 +874,15 @@ export function buildImportRows(
     }
 
     // Same limits as the server, so one long memo can't fail the whole import
-    const payeeName = payeeIdx !== -1 ? raw[payeeIdx]?.slice(0, 500) || null : null;
+    const fallbackCashPayee = rawAction
+      ? rawSymbol
+        ? `${rawAction} (${rawSymbol})`
+        : rawAction
+      : null;
+    const payeeName =
+      (payeeIdx !== -1 ? raw[payeeIdx]?.slice(0, 500) || null : null) ??
+      fallbackCashPayee?.slice(0, 500) ??
+      null;
     const notes = notesIdx !== -1 ? raw[notesIdx]?.slice(0, 5000) || null : null;
     const key = generateImportId(date, amount, payeeName ?? '');
     const occurrence = (seen.get(key) ?? 0) + 1;

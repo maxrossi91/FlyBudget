@@ -627,6 +627,13 @@ transactionsRouter.post('/import/preview', (req, res) => {
   if (!parsed.success) return res.status(400).json({ error: parsed.error.flatten() });
 
   const { accountId, rows } = parsed.data;
+  const acct = db.select().from(accounts).where(eq(accounts.id, accountId)).get();
+  if (!acct) {
+    return res.status(404).json({ error: 'Account not found' });
+  }
+  if (rows.some((r) => r.trade) && !isInvestmentType(acct.type)) {
+    return res.status(400).json({ error: 'Trades can only be imported into investment accounts' });
+  }
   const importedIds = rows.map((r) => r.importedId);
   const existingSet = new Set<string | null>();
 

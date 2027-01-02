@@ -45,7 +45,7 @@ export default function ReconcilePage() {
   const reconciledBase = useMemo(() => {
     if (!account) return 0;
     const unreconciledSum = unreconciledTxns.reduce((s, t) => s + t.amount, 0);
-    return account.balance - unreconciledSum;
+    return (account.cashBalance ?? account.balance) - unreconciledSum;
   }, [account, unreconciledTxns]);
 
   const checkedSum = useMemo(() => {
